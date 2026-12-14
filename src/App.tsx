@@ -175,7 +175,7 @@ export default function App() {
       timestamp: getTimestamp(),
       channel: 'system',
       direction: 'info',
-      text: 'WeAct OpenMV Studio initialized for STM32H743VIT6 (2x21 Dual-Row). Ready for USB connection.',
+      text: 'Embedded Vision Studio initialized for WeAct STM32H743VIT6 (2x21 Dual-Row). Ready for USB connection.',
     },
   ]);
   const [latestReplLine, setLatestReplLine] = useState<string>(

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -23,6 +23,12 @@ import {
   Lightbulb,
   Code2,
   X,
+  ScanFace,
+  PersonStanding,
+  Crosshair,
+  Pentagon,
+  QrCode,
+  Gauge,
 } from 'lucide-react';
 import {
   ConnectionMode,
@@ -76,29 +82,70 @@ function renderHeaderIcon(type: string) {
     case 'camera_input':
     case 'video_reader':
     case 'frame_grabber':
+    case 'image_file_loader':
       return <Camera className={cls} />;
     case 'image_preprocessor':
+    case 'binary_threshold':
+    case 'morphology_filter':
+    case 'canny_edges':
+    case 'spatial_filter':
+    case 'color_gamma_corr':
+    case 'rotation_warp':
     case 'crop_resize':
+    case 'find_lines':
+    case 'find_circles':
+    case 'find_rects':
+    case 'line_regression':
       return <Sliders className={cls} />;
+    case 'face_detection':
+    case 'face_recognition':
+      return <ScanFace className={cls} />;
+    case 'pose_estimation':
+      return <PersonStanding className={cls} />;
+    case 'object_tracker':
+    case 'counting_line':
+    case 'optical_flow':
+    case 'keypoint_tracker':
+    case 'template_matching':
+    case 'motion_diff':
+      return <Crosshair className={cls} />;
+    case 'polygon_zone':
+      return <Pentagon className={cls} />;
+    case 'apriltag_detector':
+    case 'code_scanner':
+      return <QrCode className={cls} />;
     case 'tflite_inference':
     case 'object_detection':
     case 'classification':
+    case 'semantic_segmentation':
+    case 'person_detector':
     case 'blob_detector':
       return <Cpu className={cls} />;
+    case 'pid_controller':
+    case 'servo_controller':
+      return <Gauge className={cls} />;
     case 'decision_logic':
+    case 'threshold_comparator':
+    case 'signal_latch':
+    case 'timer_trigger':
       return <GitBranch className={cls} />;
     case 'lcd_display':
+    case 'osd_annotator':
       return <Monitor className={cls} />;
     case 'sd_card_storage':
     case 'sd_card_mount':
+    case 'mjpeg_recorder':
       return <HardDrive className={cls} />;
     case 'push_button':
       return <CircleDot className={cls} />;
     case 'usb_vcp_debug':
+    case 'uart_serial':
       return <Usb className={cls} />;
     case 'pwm_buzzer':
       return <Volume2 className={cls} />;
     case 'i2c_sensor':
+    case 'spi_device':
+    case 'can_bus':
       return <Radio className={cls} />;
     default:
       return <Lightbulb className={cls} />;
@@ -199,9 +246,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   connectionMode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const hasAutoFitRef = useRef(false);
-  const [zoom, setZoom] = useState(0.76);
-  const [pan, setPan] = useState({ x: 16, y: 24 });
+  const userInteractedRef = useRef(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 24, y: 24 });
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   const dragRef = useRef<{
@@ -225,43 +272,74 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   const handleFitView = useCallback(() => {
     const el = containerRef.current;
-    if (!el || nodes.length === 0) return;
+    if (!el || nodes.length === 0) return false;
     const rect = el.getBoundingClientRect();
-    if (rect.width < 100 || rect.height < 100) return;
+    if (rect.width < 120 || rect.height < 120) return false;
+
+    const cardEls = el.querySelectorAll<HTMLElement>('[data-node-id-card]');
+    const measuredHeightById = new Map<string, number>();
+    cardEls.forEach((card) => {
+      const id = card.dataset.nodeIdCard;
+      if (id && card.offsetHeight > 0) {
+        measuredHeightById.set(id, card.offsetHeight);
+      }
+    });
 
     const minX = Math.min(...nodes.map((n) => n.x));
     const minY = Math.min(...nodes.map((n) => n.y));
     const maxX = Math.max(...nodes.map((n) => n.x + n.width));
-    const maxY = Math.max(...nodes.map((n) => n.y + (n.hasPreview ? 196 : 112)));
+    const maxY = Math.max(
+      ...nodes.map((n) => n.y + (measuredHeightById.get(n.id) ?? (n.hasPreview ? 204 : 114)))
+    );
 
     const padX = 28;
-    const topToolbarH = 54;
-    const padBottom = 24;
+    const topToolbarH = 56;
+    const padBottom = 20;
     const availW = Math.max(200, rect.width - padX * 2);
     const availH = Math.max(200, rect.height - topToolbarH - padBottom);
     const contentW = Math.max(200, maxX - minX);
     const contentH = Math.max(200, maxY - minY);
 
-    const nextZoom = Math.min(1.08, Math.max(0.5, Math.min(availW / contentW, availH / contentH)));
+    const nextZoom = Math.min(1.25, Math.max(0.45, Math.min(availW / contentW, availH / contentH)));
     const centeredX = Math.round((rect.width - contentW * nextZoom) / 2 - minX * nextZoom);
     const centeredY = Math.round(topToolbarH + (availH - contentH * nextZoom) / 2 - minY * nextZoom);
 
     setZoom(Number(nextZoom.toFixed(3)));
-    setPan({ x: centeredX, y: Math.max(topToolbarH - minY * nextZoom, centeredY) });
+    setPan({ x: centeredX, y: Math.max(Math.round(topToolbarH - minY * nextZoom), centeredY) });
+    return true;
   }, [nodes]);
 
-  // Auto-fit once on initial mount so all 4 columns frame cleanly like the mockup at any viewport size
-  useEffect(() => {
+  // Fit immediately on mount, font load, and container resize (until the user manually pans or zooms)
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
-      if (!hasAutoFitRef.current) {
-        hasAutoFitRef.current = true;
+
+    const fitIfAuto = () => {
+      if (!userInteractedRef.current) {
         handleFitView();
       }
+    };
+
+    fitIfAuto();
+    const timer = window.setTimeout(fitIfAuto, 60);
+    const raf = requestAnimationFrame(fitIfAuto);
+
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) fitIfAuto();
+    });
+
+    const ro = new ResizeObserver(() => {
+      fitIfAuto();
     });
     ro.observe(el);
-    return () => ro.disconnect();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [handleFitView]);
 
   const getPortPosition = useCallback((node: FlowNode, portId: string, direction: 'in' | 'out') => {
@@ -330,11 +408,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     if (!drag) return;
 
     if (drag.type === 'pan') {
+      userInteractedRef.current = true;
       setPan({
         x: drag.origX + (e.clientX - drag.startX),
         y: drag.origY + (e.clientY - drag.startY),
       });
     } else if (drag.type === 'node' && drag.nodeId) {
+      userInteractedRef.current = true;
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
       onMoveNode(drag.nodeId, Math.round(drag.origX + dx), Math.round(drag.origY + dy));
@@ -364,6 +444,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      userInteractedRef.current = true;
       const factor = e.deltaY < 0 ? 1.08 : 0.92;
       setZoom((z) => Math.min(1.6, Math.max(0.45, Number((z * factor).toFixed(2)))));
     }
@@ -457,7 +538,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       >
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))))}
+          onClick={() => {
+            userInteractedRef.current = true;
+            setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))));
+          }}
           title="Zoom In"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB] border-b border-[#ECECE8]"
         >
@@ -465,7 +549,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
+          onClick={() => {
+            userInteractedRef.current = true;
+            setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))));
+          }}
           title="Zoom Out"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB] border-b border-[#ECECE8]"
         >
@@ -473,7 +560,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         </button>
         <button
           type="button"
-          onClick={handleFitView}
+          onClick={() => {
+            userInteractedRef.current = false;
+            handleFitView();
+          }}
           title="Fit Graph to Viewport"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB] border-b border-[#ECECE8]"
         >
@@ -482,8 +572,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         <button
           type="button"
           onClick={() => {
-            setZoom(0.95);
-            setPan({ x: 18, y: 24 });
+            userInteractedRef.current = true;
+            setZoom(1);
+            setPan({ x: 24, y: 24 });
           }}
           title="Reset Zoom"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB]"
@@ -498,13 +589,23 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         if (!selectedNode) return null;
 
         const PARAM_SELECT_OPTIONS: Record<string, string[]> = {
-          framesize: ['QQVGA', 'QVGA', 'VGA', 'QVGA'],
+          framesize: ['QQVGA', 'QVGA', 'VGA', 'HQVGA', 'B128X128', 'B64X64'],
           pixformat: ['RGB565', 'GRAYSCALE'],
           filter: ['lens_corr', 'histeq', 'gaussian', 'none'],
           pullMode: ['PULL_UP', 'PULL_DOWN', 'PULL_NONE'],
           format: ['JSON', 'TEXT'],
-          mode: ['OUT_PP', 'OUT_OD', 'IN'],
+          mode: ['OUT_PP', 'OUT_OD', 'IN', 'line_segments', 'lines'],
           spiBus: ['SPI1', 'SPI2', 'SPI4'],
+          engine: ['haar_frontalface', 'haar_eye', 'fomo_face_detection'],
+          direction: ['BOTH', 'A_TO_B', 'B_TO_A'],
+          operation: ['erode', 'dilate', 'open', 'close'],
+          method: ['gaussian', 'median', 'bilateral', 'laplacian', 'cartoon'],
+          cornerDetector: ['CORNER_AGAST', 'CORNER_FAST'],
+          searchMode: ['SEARCH_EX', 'SEARCH_DS'],
+          family: ['TAG36H11', 'TAG25H9', 'TAG16H5', 'TAG36H10', 'ARTOOLKIT'],
+          codeType: ['QRCODE', 'BARCODE', 'DATAMATRIX'],
+          operator: ['>', '>=', '<', '<=', '==', '!='],
+          builtinModel: ['person_detection', 'fomo_face_detection'],
         };
 
         const entries = Object.entries(selectedNode.params);
@@ -693,6 +794,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             <div
               key={node.id}
               data-node-card
+              data-node-id-card={node.id}
               style={{
                 left: node.x,
                 top: node.y,
@@ -846,6 +948,48 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   {node.type === 'sd_card_mount' && (
                     <div className="text-[9px] font-mono text-[#5F6672]">
                       4-bit · {String(node.params.mountPoint)}
+                    </div>
+                  )}
+
+                  {node.type === 'counting_line' && (
+                    <div className="text-[9px] font-mono text-[#5F6672] truncate">
+                      ({String(node.params.x1)},{String(node.params.y1)})→({String(node.params.x2)},{String(node.params.y2)}) · {String(node.params.direction)}
+                    </div>
+                  )}
+
+                  {node.type === 'polygon_zone' && (
+                    <div className="text-[9px] font-mono text-[#5F6672] truncate">
+                      Poly: {String(node.params.points).split(';').length} pts · Alert ≥{String(node.params.alertThreshold)}
+                    </div>
+                  )}
+
+                  {(node.type === 'pose_estimation' || node.type === 'classification' || node.type === 'object_detection') && (
+                    <div className="text-[9px] font-mono text-[#5F6672] truncate">
+                      {String(node.params.model)}
+                    </div>
+                  )}
+
+                  {node.type === 'face_recognition' && (
+                    <div className="text-[9px] font-mono text-[#5F6672] truncate">
+                      LBP DB: {String(node.params.dbDir)}
+                    </div>
+                  )}
+
+                  {node.type === 'apriltag_detector' && (
+                    <div className="text-[9px] font-mono text-[#5F6672]">
+                      {String(node.params.family)} · {String(node.params.tagSizeMm)}mm
+                    </div>
+                  )}
+
+                  {node.type === 'code_scanner' && (
+                    <div className="text-[9px] font-mono text-[#5F6672]">
+                      Mode: {String(node.params.codeType)}
+                    </div>
+                  )}
+
+                  {node.type === 'pid_controller' && (
+                    <div className="text-[9px] font-mono text-[#5F6672]">
+                      P:{String(node.params.kp)} I:{String(node.params.ki)} D:{String(node.params.kd)}
                     </div>
                   )}
                 </div>

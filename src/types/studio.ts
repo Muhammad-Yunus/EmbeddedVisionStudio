@@ -23,9 +23,11 @@ export interface Stm32PinConfig {
 
 export type NodeCategory =
   | 'SOURCES'
-  | 'TENSORFLOW / AI'
-  | 'IMAGE & DISPLAY'
-  | 'PERIPHERALS'
+  | 'AI & DEEP LEARNING'
+  | 'TRACKING & ANALYTICS'
+  | 'IMAGE PROCESSING'
+  | 'DISPLAY & OSD'
+  | 'PERIPHERALS & COMM'
   | 'GPIO & HARDWARE'
   | 'LOGIC & CONTROL';
 

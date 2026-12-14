@@ -128,7 +128,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         <div className="flex items-center gap-2">
           <Cpu className="w-3.5 h-3.5 text-[#302A12]" />
           <span className="text-[11.5px] font-medium tracking-[-0.01em] whitespace-nowrap">
-            WeAct OpenMV Studio v1.2.0
+            Embedded Vision Studio
           </span>
         </div>
 

@@ -41,11 +41,44 @@ function safePin(val: unknown, fallback: string): string {
   return /^P[A-K]\d{1,2}$/.test(s) ? s : fallback;
 }
 
+function parseIntTuple(raw: unknown, expectedLen: number, fallback: number[]): string {
+  const nums = String(raw ?? '')
+    .split(/[\s,;]+/)
+    .map((x) => parseInt(x.trim(), 10))
+    .filter((n) => Number.isFinite(n));
+  const finalNums = nums.length >= expectedLen ? nums.slice(0, expectedLen) : fallback;
+  return `(${finalNums.join(', ')})`;
+}
+
+function parsePolygonPoints(raw: unknown): string {
+  const pairs = String(raw ?? '')
+    .split(';')
+    .map((seg) =>
+      seg
+        .split(',')
+        .map((n) => parseInt(n.trim(), 10))
+        .filter((n) => Number.isFinite(n))
+    )
+    .filter((p) => p.length >= 2);
+
+  const safePairs =
+    pairs.length >= 3
+      ? pairs
+      : [
+          [30, 20],
+          [130, 20],
+          [145, 100],
+          [15, 100],
+        ];
+  return `[${safePairs.map(([x, y]) => `(${x}, ${y})`).join(', ')}]`;
+}
+
 /**
- * Production 1:1 Visual Flow DAG -> OpenMV MicroPython Compiler for WeAct STM32H743VIT6.
+ * Production 1:1 Visual Flow DAG -> OpenMV Firmware v4.4.1 MicroPython Compiler for WeAct STM32H743VIT6.
  * - Validates DAG topology (Kahn's topological sort + cycle detection) and STM32H743 pin assignments.
- * - Compiles ALL 22 peripheral, AI, image, GPIO, and logic node types with true edge-driven variable wiring.
- * - Produces an exact 1:1 nodeLineRanges source map so every visual block maps to its exact MicroPython lines.
+ * - Compiles ALL 56 OpenMV v4.4.1 vision, AI (`tf`), tracking, counting line, polygon zone,
+ *   face recognition (LBP), pose estimation, DSP, peripheral, GPIO, and control blocks with 1:1 edge wiring.
+ * - Emits an exact `nodeLineRanges` source map linking every visual block to its exact MicroPython lines.
  */
 export function compileFlowGraphToMicroPython(
   nodes: FlowNode[],
@@ -78,7 +111,6 @@ export function compileFlowGraphToMicroPython(
     varNameById.set(node.id, candidate);
   }
 
-  // Incoming edge lookup: `${targetNodeId}:${targetPortId}` -> FlowEdge[]
   const incomingByPort = new Map<string, FlowEdge[]>();
 
   for (const edge of edges) {
@@ -123,9 +155,13 @@ export function compileFlowGraphToMicroPython(
     });
   }
 
-  // 2. Validate Sources & Critical Input Connections
+  // 2. Validate Sources & Critical Image Inputs
   const hasFrameSource = nodes.some(
-    (n) => n.type === 'camera_input' || n.type === 'video_reader' || n.type === 'frame_grabber'
+    (n) =>
+      n.type === 'camera_input' ||
+      n.type === 'video_reader' ||
+      n.type === 'frame_grabber' ||
+      n.type === 'image_file_loader'
   );
   if (!hasFrameSource && nodes.length > 0) {
     problems.push({
@@ -151,7 +187,7 @@ export function compileFlowGraphToMicroPython(
     }
   }
 
-  // 3. Validate STM32H743 Hardware Pinout Assignments
+  // 3. Validate STM32H743 Pinout Assignments
   const pinMap = new Map<string, Stm32PinConfig>();
   pins.forEach((p) => pinMap.set(p.id, p));
 
@@ -174,7 +210,6 @@ export function compileFlowGraphToMicroPython(
     }
   }
 
-  // Helper to resolve the exact Python variable wired into (node.id, portId)
   const outVar = (nodeId: string, portId: string): string => {
     const v = varNameById.get(nodeId) ?? sanitizeIdent(nodeId);
     return `v_${v}_${sanitizeIdent(portId)}`;
@@ -187,10 +222,15 @@ export function compileFlowGraphToMicroPython(
     return outVar(edge.sourceNodeId, edge.sourcePortId);
   };
 
-  // 4. Compute exact required MicroPython imports from active nodes
+  // 4. Compute exact required OpenMV 4.4.1 MicroPython imports
   const imports = new Set<string>(['time', ...softwareModules]);
   const execOrder = sortedNodeIds.length === nodes.length ? sortedNodeIds : nodes.map((n) => n.id);
   const orderedNodes = execOrder.map((id) => nodeById.get(id)!).filter(Boolean);
+
+  let needsCentroidHelper = false;
+  let needsPolyHelper = false;
+  let needsLineCrossHelper = false;
+  let needsPoseEdges = false;
 
   for (const n of orderedNodes) {
     switch (n.type) {
@@ -200,26 +240,81 @@ export function compileFlowGraphToMicroPython(
         imports.add('image');
         break;
       case 'video_reader':
+      case 'image_file_loader':
         imports.add('image');
-        imports.add('mjpeg');
         imports.add('os');
         break;
       case 'tflite_inference':
       case 'object_detection':
       case 'classification':
-        imports.add('ml');
+      case 'semantic_segmentation':
+      case 'person_detector':
+        imports.add('tf');
+        imports.add('math');
         imports.add('image');
         break;
-      case 'blob_detector':
-      case 'image_preprocessor':
-      case 'crop_resize':
+      case 'pose_estimation':
+        imports.add('tf');
+        imports.add('math');
         imports.add('image');
+        needsPoseEdges = true;
+        break;
+      case 'face_detection':
+        imports.add('image');
+        if (String(n.params.engine) === 'fomo_face_detection') {
+          imports.add('tf');
+          imports.add('math');
+        }
+        break;
+      case 'face_recognition':
+        imports.add('image');
+        imports.add('os');
+        break;
+      case 'object_tracker':
+        imports.add('math');
+        imports.add('image');
+        needsCentroidHelper = true;
+        break;
+      case 'counting_line':
+        imports.add('image');
+        needsLineCrossHelper = true;
+        break;
+      case 'polygon_zone':
+        imports.add('image');
+        needsPolyHelper = true;
+        break;
+      case 'blob_detector':
+      case 'optical_flow':
+      case 'keypoint_tracker':
+      case 'template_matching':
+      case 'motion_diff':
+      case 'image_preprocessor':
+      case 'binary_threshold':
+      case 'morphology_filter':
+      case 'canny_edges':
+      case 'spatial_filter':
+      case 'color_gamma_corr':
+      case 'rotation_warp':
+      case 'crop_resize':
+      case 'find_lines':
+      case 'find_circles':
+      case 'find_rects':
+      case 'line_regression':
+      case 'apriltag_detector':
+      case 'code_scanner':
+      case 'osd_annotator':
+        imports.add('image');
+        if (n.type === 'optical_flow' || n.type === 'apriltag_detector') imports.add('math');
         break;
       case 'lcd_display':
         imports.add('display');
         break;
       case 'sd_card_storage':
       case 'sd_card_mount':
+        imports.add('os');
+        break;
+      case 'mjpeg_recorder':
+        imports.add('mjpeg');
         imports.add('os');
         break;
       case 'usb_vcp_debug':
@@ -229,11 +324,15 @@ export function compileFlowGraphToMicroPython(
       case 'spi_device':
         imports.add('machine');
         break;
+      case 'uart_serial':
+      case 'can_bus':
       case 'onboard_led':
       case 'push_button':
       case 'pwm_buzzer':
+      case 'servo_controller':
       case 'gpio_pin':
       case 'adc_input':
+      case 'dac_output':
         imports.add('pyb');
         break;
       default:
@@ -253,7 +352,7 @@ export function compileFlowGraphToMicroPython(
 
   // Header & Imports
   lines.push('# ==============================================================================');
-  lines.push('# WeAct OpenMV Studio — 1:1 Compiled MicroPython Firmware (main.py)');
+  lines.push('# Embedded Vision Studio — 1:1 Compiled MicroPython Firmware (OpenMV v4.4.1)');
   lines.push('# Target MCU : STM32H743VIT6 (ARM Cortex-M7 @ 480MHz, 2MB Flash, 1MB SRAM)');
   lines.push(`# Graph      : ${nodes.length} nodes, ${edges.length} interconnected links`);
   lines.push('# ==============================================================================');
@@ -274,9 +373,82 @@ export function compileFlowGraphToMicroPython(
     }
   }
 
+  // Optional Runtime Helpers (emitted strictly only when required by blocks in the graph)
+  if (needsCentroidHelper) {
+    lines.push('');
+    lines.push('# === Centroid Multi-Object Tracker Runtime ===');
+    lines.push('class _CentroidTracker:');
+    lines.push('    def __init__(self, max_dist=32, max_disappeared=12):');
+    lines.push('        self.next_id = 1');
+    lines.push('        self.tracks = {}');
+    lines.push('        self.max_dist = max_dist');
+    lines.push('        self.max_disappeared = max_disappeared');
+    lines.push('    def update(self, dets):');
+    lines.push('        pts = []');
+    lines.push('        for d in dets:');
+    lines.push('            if isinstance(d, dict) and "cx" in d and "cy" in d:');
+    lines.push('                pts.append((d["cx"], d["cy"], d.get("rect", (d["cx"]-6, d["cy"]-6, 12, 12))))');
+    lines.push('            elif isinstance(d, (tuple, list)) and len(d) >= 4:');
+    lines.push('                pts.append((int(d[0] + d[2] // 2), int(d[1] + d[3] // 2), tuple(d[:4])))');
+    lines.push('        used_ids = set()');
+    lines.push('        for (cx, cy, rect) in pts:');
+    lines.push('            best_id, best_d = None, self.max_dist');
+    lines.push('            for tid, t in self.tracks.items():');
+    lines.push('                if tid in used_ids: continue');
+    lines.push('                dist = math.sqrt((cx - t["cx"]) ** 2 + (cy - t["cy"]) ** 2)');
+    lines.push('                if dist <= best_d:');
+    lines.push('                    best_d, best_id = dist, tid');
+    lines.push('            if best_id is not None:');
+    lines.push('                t = self.tracks[best_id]');
+    lines.push('                t["prev_cx"], t["prev_cy"] = t["cx"], t["cy"]');
+    lines.push('                t["vx"], t["vy"] = cx - t["cx"], cy - t["cy"]');
+    lines.push('                t["cx"], t["cy"], t["rect"], t["lost"] = cx, cy, rect, 0');
+    lines.push('                used_ids.add(best_id)');
+    lines.push('            else:');
+    lines.push('                tid = self.next_id');
+    lines.push('                self.next_id += 1');
+    lines.push('                self.tracks[tid] = {"id": tid, "cx": cx, "cy": cy, "prev_cx": cx, "prev_cy": cy, "vx": 0, "vy": 0, "rect": rect, "lost": 0}');
+    lines.push('                used_ids.add(tid)');
+    lines.push('        for tid in list(self.tracks.keys()):');
+    lines.push('            if tid not in used_ids:');
+    lines.push('                self.tracks[tid]["lost"] += 1');
+    lines.push('                if self.tracks[tid]["lost"] > self.max_disappeared:');
+    lines.push('                    del self.tracks[tid]');
+    lines.push('        return list(self.tracks.values())');
+  }
+
+  if (needsLineCrossHelper) {
+    lines.push('');
+    lines.push('# === Line-Crossing Orientation Geometry Helper ===');
+    lines.push('def _line_side(x1, y1, x2, y2, px, py):');
+    lines.push('    return (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)');
+  }
+
+  if (needsPolyHelper) {
+    lines.push('');
+    lines.push('# === Ray-Casting Point-in-Polygon Helper ===');
+    lines.push('def _point_in_poly(px, py, poly):');
+    lines.push('    inside = False');
+    lines.push('    n = len(poly)');
+    lines.push('    j = n - 1');
+    lines.push('    for i in range(n):');
+    lines.push('        xi, yi = poly[i]');
+    lines.push('        xj, yj = poly[j]');
+    lines.push('        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / ((yj - yi) or 1e-6) + xi):');
+    lines.push('            inside = not inside');
+    lines.push('        j = i');
+    lines.push('    return inside');
+  }
+
+  if (needsPoseEdges) {
+    lines.push('');
+    lines.push('# === COCO 17-Keypoint Skeleton Topology ===');
+    lines.push('_POSE_EDGES = ((0,1),(0,2),(1,3),(2,4),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),(11,13),(13,15),(12,14),(14,16))');
+  }
+
   // 5. Emit 1:1 Hardware & Model Initialization Blocks per Node
   lines.push('');
-  lines.push('# === Peripheral & Resource Initialization ===');
+  lines.push('# === Peripheral & Model Initialization ===');
   lines.push('clock = time.clock()');
   lines.push('frame_idx = 0');
 
@@ -295,6 +467,8 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('sensor.reset()');
         initChunk.push(`sensor.set_pixformat(sensor.${pixformat})`);
         initChunk.push(`sensor.set_framesize(sensor.${framesize})`);
+        if (node.params.vflip) initChunk.push('sensor.set_vflip(True)');
+        if (node.params.hmirror) initChunk.push('sensor.set_hmirror(True)');
         initChunk.push('sensor.skip_frames(time=2000)');
         initChunk.push(`sensor.set_auto_gain(${autoGain})`);
         initChunk.push('sensor.set_auto_whitebal(False)');
@@ -314,23 +488,126 @@ export function compileFlowGraphToMicroPython(
       }
       case 'video_reader': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`reader_${v} = image.ImageReader(${pyStr(node.params.path ?? '/sd/input.mjpeg')})`);
+        initChunk.push(`reader_${v} = image.ImageReader(${pyStr(node.params.path ?? '/sd/input.bin')})`);
+        break;
+      }
+      case 'image_file_loader': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`static_img_${v} = image.Image(${pyStr(node.params.path ?? '/sd/reference.pgm')}, copy_to_fb=${pyBool(node.params.copyToFb, true)})`);
         break;
       }
       case 'tflite_inference':
       case 'object_detection':
-      case 'classification': {
-        initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`try:`);
-        initChunk.push(`    net_${v} = ml.Model(${pyStr(node.params.model ?? 'trained.tflite')}, load_to_fb=True)`);
-        initChunk.push(`except Exception as _e:`);
+      case 'classification':
+      case 'pose_estimation':
+      case 'semantic_segmentation': {
+        initChunk.push(`# @init ${node.id} (${node.title} — OpenMV 4.4.1 tf)`);
+        initChunk.push('try:');
+        initChunk.push(`    net_${v} = tf.load(${pyStr(node.params.model ?? 'trained.tflite')}, load_to_fb=True)`);
+        initChunk.push('except Exception as _e:');
         initChunk.push(`    net_${v} = None`);
-        initChunk.push(`    print("Model load skipped [${node.id}]:", _e)`);
+        initChunk.push(`    print("TFLite load skipped [${node.id}]:", _e)`);
+        if (node.type === 'classification' || node.type === 'tflite_inference') {
+          initChunk.push('try:');
+          initChunk.push(`    labels_${v} = [l.rstrip("\\n") for l in open(${pyStr(node.params.labels ?? 'labels.txt')})]`);
+          initChunk.push('except Exception:');
+          initChunk.push(`    labels_${v} = ["bg", "object"]`);
+        } else if (node.type === 'object_detection') {
+          const lbls = String(node.params.labels ?? 'bg,object')
+            .split(',')
+            .map((s) => pyStr(s.trim()));
+          initChunk.push(`labels_${v} = [${lbls.join(', ')}]`);
+        }
+        break;
+      }
+      case 'person_detector': {
+        const builtin = String(node.params.builtinModel ?? 'person_detection');
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push('try:');
+        initChunk.push(`    net_${v}, labels_${v} = tf.load_builtin_model(${pyStr(builtin)})`);
+        initChunk.push('except Exception as _e:');
+        initChunk.push(`    net_${v}, labels_${v} = None, ["unlabeled", "person", "no_person"]`);
+        initChunk.push(`    print("Builtin model unavailable [${node.id}]:", _e)`);
+        break;
+      }
+      case 'face_detection': {
+        const engine = String(node.params.engine ?? 'haar_frontalface');
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        if (engine === 'fomo_face_detection') {
+          initChunk.push('try:');
+          initChunk.push(`    face_net_${v} = tf.load_builtin_model("fomo_face_detection")`);
+          initChunk.push('except Exception as _e:');
+          initChunk.push(`    face_net_${v} = None`);
+          initChunk.push(`    print("FOMO face load error:", _e)`);
+        } else {
+          const cascadeName = engine === 'haar_eye' ? 'eye' : 'frontalface';
+          initChunk.push(
+            `cascade_${v} = image.HaarCascade(${pyStr(cascadeName)}, stages=${pyNum(node.params.stages, 25)})`
+          );
+        }
+        break;
+      }
+      case 'face_recognition': {
+        const subjects = String(node.params.subjects ?? 's1,s2,s3')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        initChunk.push(`# @init ${node.id} (${node.title} — OpenMV 4.4.1 LBP DB)`);
+        initChunk.push(`lbp_db_${v} = []`);
+        initChunk.push(`for _subj in [${subjects.map((s) => pyStr(s)).join(', ')}]:`);
+        initChunk.push(`    for _i in range(1, ${Math.max(1, pyNum(node.params.samplesPerSubject, 5)) + 1}):`);
+        initChunk.push('        try:');
+        initChunk.push(`            _fimg = image.Image("%s/%s/%d.pgm" % (${pyStr(node.params.dbDir ?? '/sd/faces')}, _subj, _i))`);
+        initChunk.push(`            lbp_db_${v}.append((_subj, _fimg.find_lbp((0, 0, _fimg.width(), _fimg.height()))))`);
+        initChunk.push('        except Exception:');
+        initChunk.push('            pass');
+        break;
+      }
+      case 'object_tracker': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(
+          `tracker_${v} = _CentroidTracker(max_dist=${pyNum(node.params.maxDistPx, 32)}, max_disappeared=${pyNum(node.params.maxDisappeared, 12)})`
+        );
+        break;
+      }
+      case 'counting_line': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`line_${v} = (${pyNum(node.params.x1, 10)}, ${pyNum(node.params.y1, 60)}, ${pyNum(node.params.x2, 150)}, ${pyNum(node.params.y2, 60)})`);
+        initChunk.push(`cnt_in_${v}, cnt_out_${v} = 0, 0`);
+        initChunk.push(`counted_ids_${v} = set()`);
+        break;
+      }
+      case 'polygon_zone': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`poly_${v} = ${parsePolygonPoints(node.params.points)}`);
         break;
       }
       case 'blob_detector': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`thresholds_${v} = [(30, 100, 15, 127, 15, 127)]`);
+        initChunk.push(`thresholds_${v} = [${parseIntTuple(node.params.labThreshold, 6, [30, 100, 15, 127, 15, 127])}]`);
+        break;
+      }
+      case 'optical_flow': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`prev_frame_${v} = None`);
+        break;
+      }
+      case 'keypoint_tracker': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`ref_kpts_${v} = None`);
+        break;
+      }
+      case 'template_matching': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push('try:');
+        initChunk.push(`    tpl_${v} = image.Image(${pyStr(node.params.templatePath ?? '/sd/template.pgm')})`);
+        initChunk.push('except Exception:');
+        initChunk.push(`    tpl_${v} = None`);
+        break;
+      }
+      case 'motion_diff': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`bg_img_${v} = None`);
         break;
       }
       case 'lcd_display': {
@@ -340,10 +617,22 @@ export function compileFlowGraphToMicroPython(
         );
         break;
       }
-      case 'sd_card_mount': {
-        const logCsv = pyStr(node.params.logCsv ?? '/sd/telemetry.csv');
+      case 'mjpeg_recorder': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`sd_csv_${v} = ${logCsv}`);
+        initChunk.push(`mjpeg_${v} = None`);
+        initChunk.push(`mjpeg_frames_${v} = 0`);
+        break;
+      }
+      case 'sd_card_mount': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`sd_csv_${v} = ${pyStr(node.params.logCsv ?? '/sd/telemetry.csv')}`);
+        break;
+      }
+      case 'uart_serial': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(
+          `uart_${v} = pyb.UART(${pyNum(node.params.bus, 3)}, ${pyNum(node.params.baudRate, 115200)}, timeout_char=${pyNum(node.params.timeoutMs, 20)})`
+        );
         break;
       }
       case 'i2c_sensor': {
@@ -359,6 +648,12 @@ export function compileFlowGraphToMicroPython(
         initChunk.push(
           `spi_${v} = machine.SPI(${pyNum(node.params.bus, 4)}, baudrate=${pyNum(node.params.baudRate, 12000000)})`
         );
+        break;
+      }
+      case 'can_bus': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`can_${v} = pyb.CAN(${pyNum(node.params.bus, 1)}, pyb.CAN.NORMAL)`);
+        initChunk.push(`can_id_${v} = int(${pyStr(node.params.canId ?? '0x123')}, 0)`);
         break;
       }
       case 'onboard_led': {
@@ -384,6 +679,16 @@ export function compileFlowGraphToMicroPython(
         initChunk.push(`pwm_ch_${v}.pulse_width_percent(0)`);
         break;
       }
+      case 'servo_controller': {
+        const pin = safePin(node.params.pin, 'PB0');
+        const tim = pyNum(node.params.timer, 3);
+        const ch = pyNum(node.params.channel, 3);
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`servo_tim_${v} = pyb.Timer(${tim}, freq=50)`);
+        initChunk.push(`servo_ch_${v} = servo_tim_${v}.channel(${ch}, pyb.Timer.PWM, pin=pyb.Pin("${pin}"))`);
+        initChunk.push(`servo_ch_${v}.pulse_width_percent(7.5)`);
+        break;
+      }
       case 'gpio_pin': {
         const pin = safePin(node.params.pin, 'PE13');
         const mode = String(node.params.mode ?? 'OUT_PP').replace(/[^A-Z0-9_]/g, '') || 'OUT_PP';
@@ -397,9 +702,24 @@ export function compileFlowGraphToMicroPython(
         initChunk.push(`adc_${v} = pyb.ADC(pyb.Pin("${pin}"))`);
         break;
       }
+      case 'dac_output': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`dac_${v} = pyb.DAC(${pyNum(node.params.channel, 1)}, bits=${pyNum(node.params.bits, 12)})`);
+        break;
+      }
+      case 'pid_controller': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`pid_i_${v}, pid_prev_${v}, pid_t_${v} = 0.0, 0.0, time.ticks_ms()`);
+        break;
+      }
       case 'timer_trigger': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
         initChunk.push(`last_tick_${v} = time.ticks_ms()`);
+        break;
+      }
+      case 'signal_latch': {
+        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`latch_until_${v} = 0`);
         break;
       }
       default:
@@ -418,9 +738,9 @@ export function compileFlowGraphToMicroPython(
     }
   }
 
-  // 6. Emit 1:1 Main Real-Time Pipeline Loop (every node in topological order)
+  // 6. Emit 1:1 Main Real-Time Pipeline Loop (all 56 block types in topological order)
   lines.push('');
-  lines.push('# === Main Real-Time Execution Pipeline (1:1 Flow Graph) ===');
+  lines.push('# === Main Real-Time Execution Pipeline (1:1 OpenMV 4.4.1 Flow Graph) ===');
   lines.push('while True:');
   lines.push('    clock.tick()');
   lines.push('    frame_idx += 1');
@@ -430,6 +750,7 @@ export function compileFlowGraphToMicroPython(
     const body: string[] = [`    # @node ${node.id} [${node.type}] — ${node.title}`];
 
     switch (node.type) {
+      // --- SOURCES ---
       case 'camera_input': {
         const out = outVar(node.id, 'frame');
         body.push(`    ${out} = sensor.snapshot()`);
@@ -446,6 +767,358 @@ export function compileFlowGraphToMicroPython(
         body.push(`    ${out} = sensor.snapshot() if bool(${trig}) else None`);
         break;
       }
+      case 'image_file_loader': {
+        const out = outVar(node.id, 'frame');
+        body.push(`    ${out} = static_img_${v}.copy()`);
+        break;
+      }
+
+      // --- AI & DEEP LEARNING (OpenMV 4.4.1 tf + Haar/LBP) ---
+      case 'tflite_inference': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detOut = outVar(node.id, 'detections');
+        const annOut = outVar(node.id, 'annotated');
+        const minConf = pyNum(node.params.minConfidence, 0.7);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${detOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        if net_${v} is not None:`);
+        body.push(`            for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+        body.push(`                _scores = list(zip(labels_${v}, _obj.output()))`);
+        body.push(`                _best = max(_scores, key=lambda s: s[1])`);
+        body.push(`                if _best[1] >= ${minConf}:`);
+        body.push(`                    ${annOut}.draw_rectangle(_obj.rect(), color=(0, 255, 0))`);
+        body.push(`                    ${annOut}.draw_string(_obj.x(), max(0, _obj.y() - 10), "%s %.2f" % _best, color=(0, 255, 0))`);
+        body.push(`                    ${detOut}.append({"label": _best[0], "score": _best[1], "cx": _obj.x() + _obj.w() // 2, "cy": _obj.y() + _obj.h() // 2, "rect": _obj.rect()})`);
+        body.push(`        else:`);
+        body.push(`            for _b in ${annOut}.find_blobs([(30, 100, 15, 127, 15, 127)], pixels_threshold=100, area_threshold=100, merge=True):`);
+        body.push(`                ${annOut}.draw_rectangle(_b.rect(), color=(0, 255, 0))`);
+        body.push(`                ${annOut}.draw_cross(_b.cx(), _b.cy(), color=(0, 255, 0))`);
+        body.push(`                ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        break;
+      }
+      case 'object_detection': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detOut = outVar(node.id, 'detections');
+        const annOut = outVar(node.id, 'annotated');
+        const thresh = pyNum(node.params.threshold, 0.6);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${detOut} = []`);
+        body.push(`    if ${annOut} is not None and net_${v} is not None:`);
+        body.push(`        for _ci, _dl in enumerate(net_${v}.detect(${annOut}, thresholds=[(math.ceil(${thresh} * 255), 255)])):`);
+        body.push(`            if _ci == 0 or len(_dl) == 0: continue`);
+        body.push(`            _lbl = labels_${v}[_ci] if _ci < len(labels_${v}) else ("cls_%d" % _ci)`);
+        body.push(`            for _d in _dl:`);
+        body.push(`                _x, _y, _w, _h = _d.rect()`);
+        body.push(`                _cx, _cy = _x + _w // 2, _y + _h // 2`);
+        body.push(`                ${annOut}.draw_circle(_cx, _cy, max(6, _w // 2), color=(0, 255, 0))`);
+        body.push(`                ${annOut}.draw_string(_x, max(0, _y - 8), _lbl, color=(0, 255, 0))`);
+        body.push(`                ${detOut}.append({"label": _lbl, "cx": _cx, "cy": _cy, "rect": (_x, _y, _w, _h)})`);
+        break;
+      }
+      case 'classification': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const clsOut = outVar(node.id, 'class_out');
+        const scoreOut = outVar(node.id, 'confidence');
+        const annOut = outVar(node.id, 'annotated');
+        const minScore = pyNum(node.params.minScore, 0.5);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${clsOut}, ${scoreOut} = "unknown", 0.0`);
+        body.push(`    if ${annOut} is not None and net_${v} is not None:`);
+        body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+        body.push(`            _preds = list(zip(labels_${v}, _obj.output()))`);
+        body.push(`            _top = max(_preds, key=lambda p: p[1])`);
+        body.push(`            if _top[1] >= ${minScore}:`);
+        body.push(`                ${clsOut}, ${scoreOut} = _top[0], float(_top[1])`);
+        body.push(`                ${annOut}.draw_string(2, 2, "%s (%.0f%%)" % (${clsOut}, ${scoreOut} * 100), color=(255, 255, 0))`);
+        break;
+      }
+      case 'face_detection': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const facesOut = outVar(node.id, 'faces');
+        const annOut = outVar(node.id, 'annotated');
+        const engine = String(node.params.engine ?? 'haar_frontalface');
+        const thresh = pyNum(node.params.threshold, 0.75);
+        const scale = pyNum(node.params.scaleFactor, 1.25);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${facesOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        if (engine === 'fomo_face_detection') {
+          body.push(`        if face_net_${v} is not None:`);
+          body.push(`            for _ci, _dl in enumerate(face_net_${v}.detect(${annOut}, thresholds=[(math.ceil(${thresh} * 255), 255)])):`);
+          body.push(`                if _ci == 0: continue`);
+          body.push(`                for _d in _dl:`);
+          body.push(`                    _r = _d.rect()`);
+          body.push(`                    ${annOut}.draw_rectangle(_r, color=(0, 255, 255))`);
+          body.push(`                    ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+        } else {
+          body.push(`        for _r in ${annOut}.find_features(cascade_${v}, threshold=${thresh}, scale_factor=${scale}):`);
+          body.push(`            ${annOut}.draw_rectangle(_r, color=(0, 255, 255))`);
+          body.push(`            ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+        }
+        break;
+      }
+      case 'face_recognition': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const facesIn = resolveInput(node.id, 'faces', '[]');
+        const idOut = outVar(node.id, 'identity');
+        const distOut = outVar(node.id, 'distance');
+        const annOut = outVar(node.id, 'annotated');
+        const maxDist = pyNum(node.params.maxDistance, 5000);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${idOut}, ${distOut} = "unknown", 999999`);
+        body.push(`    if ${annOut} is not None and len(lbp_db_${v}) > 0:`);
+        body.push(`        _rois_${v} = [f["rect"] for f in ${facesIn} if isinstance(f, dict) and "rect" in f] or [(0, 0, ${annOut}.width(), ${annOut}.height())]`);
+        body.push(`        for _r in _rois_${v}:`);
+        body.push(`            _d0 = ${annOut}.find_lbp(_r)`);
+        body.push(`            _best_name, _best_dist = "unknown", ${maxDist}`);
+        body.push(`            for (_subj, _d1) in lbp_db_${v}:`);
+        body.push(`                _dist = image.match_descriptor(_d0, _d1)`);
+        body.push(`                if _dist < _best_dist:`);
+        body.push(`                    _best_dist, _best_name = _dist, _subj`);
+        body.push(`            ${idOut}, ${distOut} = _best_name, _best_dist`);
+        body.push(`            ${annOut}.draw_rectangle(_r, color=(0, 255, 0) if _best_name != "unknown" else (255, 80, 80))`);
+        body.push(`            ${annOut}.draw_string(_r[0], max(0, _r[1] - 10), "%s (%d)" % (_best_name, _best_dist), color=(255, 255, 0))`);
+        break;
+      }
+      case 'pose_estimation': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const kpOut = outVar(node.id, 'keypoints');
+        const annOut = outVar(node.id, 'annotated');
+        const minScore = pyNum(node.params.minScore, 0.35);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${kpOut} = []`);
+        body.push(`    if ${annOut} is not None and net_${v} is not None:`);
+        body.push(`        _w_${v}, _h_${v} = ${annOut}.width(), ${annOut}.height()`);
+        body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+        body.push(`            _raw = _obj.output()`);
+        body.push(`            if len(_raw) >= 51:`);
+        body.push(`                for _k in range(17):`);
+        body.push(`                    _py, _px, _sc = _raw[_k * 3], _raw[_k * 3 + 1], _raw[_k * 3 + 2]`);
+        body.push(`                    ${kpOut}.append((int(_px * _w_${v}), int(_py * _h_${v}), float(_sc)))`);
+        if (node.params.drawSkeleton !== false) {
+          body.push(`                for (_a, _b) in _POSE_EDGES:`);
+          body.push(`                    if ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
+          body.push(`                        ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
+          body.push(`                for (_kx, _ky, _ks) in ${kpOut}:`);
+          body.push(`                    if _ks >= ${minScore}:`);
+          body.push(`                        ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+        }
+        break;
+      }
+      case 'semantic_segmentation': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const maskOut = outVar(node.id, 'mask');
+        const regOut = outVar(node.id, 'regions');
+        const clsIdx = pyNum(node.params.classIndex, 1);
+        const thresh = pyNum(node.params.threshold, 128);
+        body.push(`    ${maskOut} = ${imgIn}`);
+        body.push(`    ${regOut} = []`);
+        body.push(`    if ${imgIn} is not None and net_${v} is not None:`);
+        body.push(`        _seg_list = net_${v}.segment(${imgIn})`);
+        body.push(`        if len(_seg_list) > ${clsIdx}:`);
+        body.push(`            ${maskOut} = _seg_list[${clsIdx}]`);
+        body.push(`            for _b in ${maskOut}.find_blobs([(${thresh}, 255)], pixels_threshold=60, merge=True):`);
+        body.push(`                ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        break;
+      }
+      case 'person_detector': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detOut = outVar(node.id, 'detected');
+        const scoreOut = outVar(node.id, 'score');
+        const annOut = outVar(node.id, 'annotated');
+        const minConf = pyNum(node.params.minConfidence, 0.65);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${detOut}, ${scoreOut} = False, 0.0`);
+        body.push(`    if ${annOut} is not None and net_${v} is not None:`);
+        body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+        body.push(`            _probs = dict(zip(labels_${v}, _obj.output()))`);
+        body.push(`            ${scoreOut} = float(_probs.get("person", 0.0))`);
+        body.push(`            ${detOut} = (${scoreOut} >= ${minConf})`);
+        body.push(`            if ${detOut}:`);
+        body.push(`                ${annOut}.draw_string(2, 2, "PERSON %.0f%%" % (${scoreOut} * 100), color=(0, 255, 0))`);
+        break;
+      }
+
+      // --- TRACKING & ANALYTICS ---
+      case 'object_tracker': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detsIn = resolveInput(node.id, 'detections', '[]');
+        const tracksOut = outVar(node.id, 'tracks');
+        const cntOut = outVar(node.id, 'count');
+        const annOut = outVar(node.id, 'annotated');
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${tracksOut} = tracker_${v}.update(${detsIn})`);
+        body.push(`    ${cntOut} = len(${tracksOut})`);
+        if (node.params.drawTrails !== false) {
+          body.push(`    if ${annOut} is not None:`);
+          body.push(`        for _t in ${tracksOut}:`);
+          body.push(`            ${annOut}.draw_rectangle(_t["rect"], color=(0, 220, 255))`);
+          body.push(`            ${annOut}.draw_line(_t["prev_cx"], _t["prev_cy"], _t["cx"], _t["cy"], color=(255, 220, 0))`);
+          body.push(`            ${annOut}.draw_string(_t["cx"] + 3, _t["cy"] - 6, "ID:%d" % _t["id"], color=(255, 255, 0))`);
+        }
+        break;
+      }
+      case 'counting_line': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const tracksIn = resolveInput(node.id, 'tracks', '[]');
+        const totOut = outVar(node.id, 'total');
+        const crossedOut = outVar(node.id, 'crossed');
+        const statsOut = outVar(node.id, 'stats');
+        const annOut = outVar(node.id, 'annotated');
+        const dir = String(node.params.direction ?? 'BOTH');
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${crossedOut} = False`);
+        body.push(`    _x1, _y1, _x2, _y2 = line_${v}`);
+        body.push(`    for _t in ${tracksIn}:`);
+        body.push(`        if not isinstance(_t, dict) or "prev_cx" not in _t: continue`);
+        body.push(`        _tid = _t.get("id", 0)`);
+        body.push(`        if _tid in counted_ids_${v}: continue`);
+        body.push(`        _s0 = _line_side(_x1, _y1, _x2, _y2, _t["prev_cx"], _t["prev_cy"])`);
+        body.push(`        _s1 = _line_side(_x1, _y1, _x2, _y2, _t["cx"], _t["cy"])`);
+        body.push(`        if (_s0 < 0 and _s1 >= 0) and ${pyStr(dir)} in ("BOTH", "A_TO_B"):`);
+        body.push(`            cnt_in_${v} += 1`);
+        body.push(`            counted_ids_${v}.add(_tid)`);
+        body.push(`            ${crossedOut} = True`);
+        body.push(`        elif (_s0 > 0 and _s1 <= 0) and ${pyStr(dir)} in ("BOTH", "B_TO_A"):`);
+        body.push(`            cnt_out_${v} += 1`);
+        body.push(`            counted_ids_${v}.add(_tid)`);
+        body.push(`            ${crossedOut} = True`);
+        body.push(`    ${totOut} = cnt_in_${v} + cnt_out_${v}`);
+        body.push(`    ${statsOut} = {"in": cnt_in_${v}, "out": cnt_out_${v}, "total": ${totOut}}`);
+        if (node.params.drawHud !== false) {
+          body.push(`    if ${annOut} is not None:`);
+          body.push(`        ${annOut}.draw_line(_x1, _y1, _x2, _y2, color=(255, 60, 60) if ${crossedOut} else (255, 210, 0), thickness=2)`);
+          body.push(`        ${annOut}.draw_string(2, 2, "IN:%d OUT:%d TOT:%d" % (cnt_in_${v}, cnt_out_${v}, ${totOut}), color=(255, 255, 0))`);
+        }
+        break;
+      }
+      case 'polygon_zone': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detsIn = resolveInput(node.id, 'detections', '[]');
+        const cntOut = outVar(node.id, 'in_zone');
+        const alertOut = outVar(node.id, 'intrusion');
+        const insideOut = outVar(node.id, 'inside_objs');
+        const annOut = outVar(node.id, 'annotated');
+        const alertThresh = pyNum(node.params.alertThreshold, 1);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${insideOut} = []`);
+        body.push(`    for _o in ${detsIn}:`);
+        body.push(`        if isinstance(_o, dict) and "cx" in _o and "cy" in _o and _point_in_poly(_o["cx"], _o["cy"], poly_${v}):`);
+        body.push(`            ${insideOut}.append(_o)`);
+        body.push(`    ${cntOut} = len(${insideOut})`);
+        body.push(`    ${alertOut} = (${cntOut} >= ${alertThresh})`);
+        if (node.params.drawPolygon !== false) {
+          body.push(`    if ${annOut} is not None:`);
+          body.push(`        _pcol = (255, 50, 50) if ${alertOut} else (0, 230, 118)`);
+          body.push(`        for _pi in range(len(poly_${v})):`);
+          body.push(`            _a, _b = poly_${v}[_pi], poly_${v}[(_pi + 1) % len(poly_${v})]`);
+          body.push(`            ${annOut}.draw_line(_a[0], _a[1], _b[0], _b[1], color=_pcol, thickness=2)`);
+          body.push(`        ${annOut}.draw_string(poly_${v}[0][0], max(0, poly_${v}[0][1] - 10), "ZONE:%d" % ${cntOut}, color=_pcol)`);
+        }
+        break;
+      }
+      case 'blob_detector': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const detOut = outVar(node.id, 'detections');
+        const annOut = outVar(node.id, 'annotated');
+        const pxThresh = pyNum(node.params.pixelsThreshold, 100);
+        const areaThresh = pyNum(node.params.areaThreshold, 100);
+        const merge = pyBool(node.params.merge, true);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${detOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(
+          `        for _b in ${annOut}.find_blobs(thresholds_${v}, pixels_threshold=${pxThresh}, area_threshold=${areaThresh}, merge=${merge}):`
+        );
+        body.push(`            ${annOut}.draw_rectangle(_b.rect(), color=(0, 255, 0))`);
+        body.push(`            ${annOut}.draw_cross(_b.cx(), _b.cy(), color=(0, 255, 0))`);
+        body.push(`            ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        break;
+      }
+      case 'optical_flow': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const vecOut = outVar(node.id, 'vector');
+        const spdOut = outVar(node.id, 'speed');
+        const annOut = outVar(node.id, 'annotated');
+        const minResp = pyNum(node.params.minResponse, 0.1);
+        const scaleVec = pyNum(node.params.scaleVector, 4.0);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${vecOut}, ${spdOut} = {"dx": 0.0, "dy": 0.0, "resp": 0.0}, 0.0`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        if prev_frame_${v} is not None:`);
+        body.push(`            _disp = prev_frame_${v}.find_displacement(${annOut})`);
+        body.push(`            if _disp.response() >= ${minResp}:`);
+        body.push(`                _dx, _dy = _disp.x_translation(), _disp.y_translation()`);
+        body.push(`                ${spdOut} = math.sqrt(_dx * _dx + _dy * _dy)`);
+        body.push(`                ${vecOut} = {"dx": round(_dx, 2), "dy": round(_dy, 2), "resp": round(_disp.response(), 2)}`);
+        body.push(`                _cx, _cy = ${annOut}.width() // 2, ${annOut}.height() // 2`);
+        body.push(`                ${annOut}.draw_arrow(_cx, _cy, int(_cx + _dx * ${scaleVec}), int(_cy + _dy * ${scaleVec}), color=(0, 255, 255))`);
+        body.push(`        prev_frame_${v} = ${annOut}.copy()`);
+        break;
+      }
+      case 'keypoint_tracker': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const matchOut = outVar(node.id, 'match');
+        const lockedOut = outVar(node.id, 'matched');
+        const annOut = outVar(node.id, 'annotated');
+        const detMode = String(node.params.cornerDetector ?? 'CORNER_AGAST') === 'CORNER_FAST' ? 'CORNER_FAST' : 'CORNER_AGAST';
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${matchOut}, ${lockedOut} = [], False`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        _kpts = ${annOut}.find_keypoints(max_keypoints=${pyNum(node.params.maxKeypoints, 100)}, threshold=${pyNum(node.params.threshold, 20)}, corner_detector=image.${detMode})`);
+        body.push(`        if ref_kpts_${v} is None and _kpts:`);
+        body.push(`            ref_kpts_${v} = _kpts`);
+        body.push(`        elif ref_kpts_${v} is not None and _kpts:`);
+        body.push(`            _m = image.match_descriptor(ref_kpts_${v}, _kpts, threshold=${pyNum(node.params.matchThreshold, 85)})`);
+        body.push(`            if _m.count() > 6:`);
+        body.push(`                ${lockedOut} = True`);
+        body.push(`                ${annOut}.draw_rectangle(_m.rect(), color=(0, 255, 0))`);
+        body.push(`                ${annOut}.draw_cross(_m.cx(), _m.cy(), color=(0, 255, 0))`);
+        body.push(`                ${matchOut}.append({"cx": _m.cx(), "cy": _m.cy(), "rect": _m.rect(), "theta": _m.theta()})`);
+        break;
+      }
+      case 'template_matching': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const rectOut = outVar(node.id, 'rect');
+        const foundOut = outVar(node.id, 'found');
+        const annOut = outVar(node.id, 'annotated');
+        const searchMode = String(node.params.searchMode ?? 'SEARCH_EX') === 'SEARCH_DS' ? 'SEARCH_DS' : 'SEARCH_EX';
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${rectOut}, ${foundOut} = [], False`);
+        body.push(`    if ${annOut} is not None and tpl_${v} is not None:`);
+        body.push(`        _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${pyNum(node.params.step, 4)}, search=image.${searchMode})`);
+        body.push(`        if _r:`);
+        body.push(`            ${foundOut} = True`);
+        body.push(`            ${annOut}.draw_rectangle(_r, color=(255, 255, 0))`);
+        body.push(`            ${rectOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+        break;
+      }
+      case 'motion_diff': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const motOut = outVar(node.id, 'motion');
+        const diffOut = outVar(node.id, 'diff_img');
+        const regOut = outVar(node.id, 'regions');
+        const trigT = pyNum(node.params.triggerThreshold, 12);
+        const alpha = pyNum(node.params.bgBlendAlpha, 0.05);
+        const minArea = pyNum(node.params.minArea, 80);
+        body.push(`    ${diffOut} = ${imgIn}`);
+        body.push(`    ${motOut}, ${regOut} = False, []`);
+        body.push(`    if ${imgIn} is not None:`);
+        body.push(`        if bg_img_${v} is None:`);
+        body.push(`            bg_img_${v} = ${imgIn}.copy()`);
+        body.push(`        else:`);
+        body.push(`            ${diffOut} = ${imgIn}.copy().difference(bg_img_${v})`);
+        body.push(`            _st = ${diffOut}.get_statistics()`);
+        body.push(`            ${motOut} = (_st.l_mean() >= ${trigT})`);
+        body.push(`            if ${motOut}:`);
+        body.push(`                for _b in ${diffOut}.find_blobs([(${trigT * 2}, 255)], area_threshold=${minArea}, merge=True):`);
+        body.push(`                    ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        body.push(`            bg_img_${v}.blend(${imgIn}, alpha=${Math.round(alpha * 256)})`);
+        break;
+      }
+
+      // --- IMAGE PROCESSING ---
       case 'image_preprocessor': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
@@ -466,124 +1139,203 @@ export function compileFlowGraphToMicroPython(
         }
         break;
       }
-      case 'crop_resize': {
+      case 'binary_threshold': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
         body.push(`    ${imgOut} = ${imgIn}`);
         body.push(`    if ${imgOut} is not None:`);
         body.push(
-          `        ${imgOut}.scale(x_size=${pyNum(node.params.width, 96)}, y_size=${pyNum(node.params.height, 96)})`
+          `        ${imgOut}.binary([(${pyNum(node.params.minVal, 100)}, ${pyNum(node.params.maxVal, 255)})], invert=${pyBool(node.params.invert, false)}, zero=${pyBool(node.params.zero, false)})`
         );
         break;
       }
-      case 'tflite_inference': {
+      case 'morphology_filter': {
         const imgIn = resolveInput(node.id, 'image', 'None');
-        const detOut = outVar(node.id, 'detections');
-        const annOut = outVar(node.id, 'annotated');
-        const minConf = pyNum(node.params.minConfidence, 0.7);
-        body.push(`    ${annOut} = ${imgIn}`);
-        body.push(`    ${detOut} = []`);
-        body.push(`    if ${annOut} is not None:`);
-        body.push(`        if net_${v} is not None:`);
-        body.push(`            _res_${v} = net_${v}.predict([${annOut}])`);
-        body.push(`            ${detOut} = [r for r in _res_${v} if hasattr(r, "__len__")]`);
-        body.push(`        else:`);
-        body.push(`            for _b in ${annOut}.find_blobs([(30, 100, 15, 127, 15, 127)], pixels_threshold=100, area_threshold=100, merge=True):`);
-        body.push(`                ${annOut}.draw_rectangle(_b.rect(), color=(0, 255, 0))`);
-        body.push(`                ${annOut}.draw_cross(_b.cx(), _b.cy(), color=(0, 255, 0))`);
-        body.push(`                ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "conf": ${minConf}})`);
+        const imgOut = outVar(node.id, 'image');
+        const op = String(node.params.operation ?? 'open');
+        const safeOp = ['erode', 'dilate', 'open', 'close'].includes(op) ? op : 'open';
+        const k = Math.max(1, Math.min(3, Math.round(pyNum(node.params.kernelSize, 1))));
+        const t = pyNum(node.params.threshold, 2);
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        body.push(`        ${imgOut}.${safeOp}(${k}, threshold=${t})`);
         break;
       }
-      case 'object_detection': {
+      case 'canny_edges': {
         const imgIn = resolveInput(node.id, 'image', 'None');
-        const detOut = outVar(node.id, 'detections');
-        const thresh = pyNum(node.params.threshold, 0.6);
-        body.push(`    ${detOut} = []`);
-        body.push(`    if ${imgIn} is not None and net_${v} is not None:`);
-        body.push(`        for _det in net_${v}.predict([${imgIn}]):`);
-        body.push(`            ${detOut}.append(_det)`);
-        body.push(`    elif ${imgIn} is not None:`);
-        body.push(`        for _b in ${imgIn}.find_blobs([(30, 100, 15, 127, 15, 127)], pixels_threshold=80, merge=True):`);
-        body.push(`            ${imgIn}.draw_rectangle(_b.rect(), color=(255, 200, 0))`);
-        body.push(`            ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "score": ${thresh}})`);
-        break;
-      }
-      case 'classification': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
-        const clsOut = outVar(node.id, 'class_out');
-        body.push(`    ${clsOut} = "none"`);
-        body.push(`    if ${imgIn} is not None and net_${v} is not None:`);
-        body.push(`        _scores_${v} = net_${v}.predict([${imgIn}])`);
-        body.push(`        ${clsOut} = str(_scores_${v}[0]) if _scores_${v} else "none"`);
-        break;
-      }
-      case 'blob_detector': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
-        const detOut = outVar(node.id, 'detections');
-        const pxThresh = pyNum(node.params.pixelsThreshold, 120);
-        const areaThresh = pyNum(node.params.areaThreshold, 120);
-        const merge = pyBool(node.params.merge, true);
-        body.push(`    ${detOut} = []`);
-        body.push(`    if ${imgIn} is not None:`);
+        const imgOut = outVar(node.id, 'image');
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        if (node.params.convertGray !== false) {
+          body.push(`        ${imgOut}.to_grayscale()`);
+        }
         body.push(
-          `        for _b in ${imgIn}.find_blobs(thresholds_${v}, pixels_threshold=${pxThresh}, area_threshold=${areaThresh}, merge=${merge}):`
+          `        ${imgOut}.find_edges(image.EDGE_CANNY, threshold=(${pyNum(node.params.lowThreshold, 50)}, ${pyNum(node.params.highThreshold, 80)}))`
         );
-        body.push(`            ${imgIn}.draw_rectangle(_b.rect(), color=(0, 255, 0))`);
-        body.push(`            ${imgIn}.draw_cross(_b.cx(), _b.cy(), color=(0, 255, 0))`);
-        body.push(`            ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area()})`);
         break;
       }
-      case 'push_button': {
-        const out = outVar(node.id, 'pressed');
-        const pullUp = String(node.params.pullMode ?? 'PULL_UP') === 'PULL_UP';
-        body.push(`    ${out} = (btn_${v}.value() == ${pullUp ? '0' : '1'})`);
+      case 'spatial_filter': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const imgOut = outVar(node.id, 'image');
+        const method = String(node.params.method ?? 'gaussian');
+        const k = Math.max(1, Math.min(3, Math.round(pyNum(node.params.kernelSize, 1))));
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        if (method === 'median') {
+          body.push(`        ${imgOut}.median(${k})`);
+        } else if (method === 'bilateral') {
+          body.push(`        ${imgOut}.bilateral(${k}, color_sigma=0.1, space_sigma=1)`);
+        } else if (method === 'laplacian') {
+          body.push(`        ${imgOut}.laplacian(${k})`);
+        } else if (method === 'cartoon') {
+          body.push(`        ${imgOut}.cartoon(seed_threshold=0.05, floating_thresholds=0.05)`);
+        } else {
+          body.push(`        ${imgOut}.gaussian(${k}, unsharp=${pyBool(node.params.unsharp, false)})`);
+        }
         break;
       }
-      case 'adc_input': {
-        const out = outVar(node.id, 'voltage');
-        body.push(`    ${out} = int((adc_${v}.read() * 3300) / 4095)`);
+      case 'color_gamma_corr': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const imgOut = outVar(node.id, 'image');
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        body.push(
+          `        ${imgOut}.gamma_corr(gamma=${pyNum(node.params.gamma, 1.0)}, contrast=${pyNum(node.params.contrast, 1.15)}, brightness=${pyNum(node.params.brightness, 0.0)})`
+        );
+        if (node.params.adaptiveHistEq) {
+          body.push(`        ${imgOut}.histeq(adaptive=True, clip_limit=3.0)`);
+        }
         break;
       }
-      case 'i2c_sensor': {
-        const out = outVar(node.id, 'reading');
-        body.push(`    try:`);
-        body.push(`        ${out} = i2c_${v}.readfrom(i2c_addr_${v}, 2)[0]`);
-        body.push(`    except Exception:`);
-        body.push(`        ${out} = -1`);
+      case 'rotation_warp': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const imgOut = outVar(node.id, 'image');
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        body.push(
+          `        ${imgOut}.rotation_corr(x_rotation=${pyNum(node.params.xRotDeg, 0)}, y_rotation=${pyNum(node.params.yRotDeg, 0)}, z_rotation=${pyNum(node.params.zRotDeg, 0)}, zoom=${pyNum(node.params.zoom, 1.0)})`
+        );
         break;
       }
-      case 'spi_device': {
-        const txIn = resolveInput(node.id, 'tx', 'b"\\x00"');
-        const rxOut = outVar(node.id, 'rx');
-        body.push(`    ${rxOut} = spi_${v}.read(4, 0x00) if ${txIn} is not None else b""`);
+      case 'crop_resize': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const imgOut = outVar(node.id, 'image');
+        const roiTuple = parseIntTuple(node.params.roi, 4, [0, 0, 160, 120]);
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        body.push(
+          `        ${imgOut}.scale(x_size=${pyNum(node.params.width, 96)}, y_size=${pyNum(node.params.height, 96)}, roi=${roiTuple})`
+        );
         break;
       }
-      case 'timer_trigger': {
-        const out = outVar(node.id, 'tick');
-        const intervalMs = pyNum(node.params.intervalMs, 1000);
-        body.push(`    _now_${v} = time.ticks_ms()`);
-        body.push(`    ${out} = time.ticks_diff(_now_${v}, last_tick_${v}) >= ${intervalMs}`);
-        body.push(`    if ${out}:`);
-        body.push(`        last_tick_${v} = _now_${v}`);
+      case 'find_lines': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const linesOut = outVar(node.id, 'lines');
+        const annOut = outVar(node.id, 'annotated');
+        const mode = String(node.params.mode ?? 'line_segments');
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${linesOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        if (mode === 'lines') {
+          body.push(`        for _l in ${annOut}.find_lines(threshold=${pyNum(node.params.threshold, 1000)}):`);
+        } else {
+          body.push(
+            `        for _l in ${annOut}.find_line_segments(merge_distance=${pyNum(node.params.mergeDistance, 5)}, max_theta_diff=${pyNum(node.params.maxThetaDiff, 15)}):`
+          );
+        }
+        body.push(`            ${annOut}.draw_line(_l.line(), color=(255, 0, 0))`);
+        body.push(`            ${linesOut}.append({"line": _l.line(), "theta": _l.theta(), "rho": _l.rho(), "cx": (_l.x1() + _l.x2()) // 2, "cy": (_l.y1() + _l.y2()) // 2})`);
         break;
       }
-      case 'decision_logic': {
-        const detIn = resolveInput(node.id, 'detections', '[]');
-        const btnIn = resolveInput(node.id, 'button', 'False');
-        const condRaw = String(node.params.condition || 'len(detections) > 0').replace(/\r?\n/g, ' ');
-        const sdOut = outVar(node.id, 'sd_log');
-        const dispOut = outVar(node.id, 'display_out');
-        const vcpOut = outVar(node.id, 'vcp_tx');
-        const alarmOut = outVar(node.id, 'alarm_out');
-        body.push(`    detections = ${detIn}`);
-        body.push(`    button_pressed = bool(${btnIn})`);
-        body.push(`    _cond_${v} = bool((${condRaw}) or button_pressed)`);
-        body.push(`    ${sdOut} = _cond_${v}`);
-        body.push(`    ${dispOut} = {"active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);
-        body.push(`    ${vcpOut} = {"frame": frame_idx, "active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);
-        body.push(`    ${alarmOut} = _cond_${v} and ${pyBool(node.params.alertOnMatch, true)}`);
+      case 'find_circles': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const cirOut = outVar(node.id, 'circles');
+        const annOut = outVar(node.id, 'annotated');
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${cirOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(
+          `        for _c in ${annOut}.find_circles(threshold=${pyNum(node.params.threshold, 2000)}, r_min=${pyNum(node.params.rMin, 6)}, r_max=${pyNum(node.params.rMax, 45)}, r_step=${pyNum(node.params.rStep, 2)}):`
+        );
+        body.push(`            ${annOut}.draw_circle(_c.x(), _c.y(), _c.r(), color=(0, 255, 0))`);
+        body.push(`            ${cirOut}.append({"cx": _c.x(), "cy": _c.y(), "r": _c.r()})`);
         break;
       }
+      case 'find_rects': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const rectsOut = outVar(node.id, 'rects');
+        const annOut = outVar(node.id, 'annotated');
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${rectsOut} = []`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        for _r in ${annOut}.find_rects(threshold=${pyNum(node.params.threshold, 10000)}):`);
+        body.push(`            ${annOut}.draw_rectangle(_r.rect(), color=(255, 180, 0))`);
+        if (node.params.drawCorners !== false) {
+          body.push(`            for _p in _r.corners(): ${annOut}.draw_circle(_p[0], _p[1], 3, color=(0, 255, 0))`);
+        }
+        body.push(`            ${rectsOut}.append({"cx": _r.x() + _r.w() // 2, "cy": _r.y() + _r.h() // 2, "rect": _r.rect()})`);
+        break;
+      }
+      case 'line_regression': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const errOut = outVar(node.id, 'error_px');
+        const thetaOut = outVar(node.id, 'theta_deg');
+        const annOut = outVar(node.id, 'annotated');
+        const threshTuple = parseIntTuple(node.params.threshold, 2, [0, 60]);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${errOut}, ${thetaOut} = 0.0, 0.0`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        _reg = ${annOut}.get_regression([${threshTuple}], robust=${pyBool(node.params.robust, true)})`);
+        body.push(`        if _reg:`);
+        body.push(`            ${annOut}.draw_line(_reg.line(), color=(255, 255, 0), thickness=2)`);
+        body.push(`            ${errOut} = float(abs(_reg.rho()) - ${annOut}.width() / 2.0)`);
+        body.push(`            ${thetaOut} = float(_reg.theta() - 180 if _reg.theta() > 90 else _reg.theta())`);
+        break;
+      }
+      case 'apriltag_detector': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const tagsOut = outVar(node.id, 'tags');
+        const poseOut = outVar(node.id, 'pose');
+        const annOut = outVar(node.id, 'annotated');
+        const fam = String(node.params.family ?? 'TAG36H11').replace(/[^A-Z0-9_]/g, '') || 'TAG36H11';
+        const fx = pyNum(node.params.fx, 120.0);
+        const fy = pyNum(node.params.fy, 120.0);
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${tagsOut}, ${poseOut} = [], None`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        for _tag in ${annOut}.find_apriltags(families=image.${fam}, fx=${fx}, fy=${fy}, cx=${annOut}.width() // 2, cy=${annOut}.height() // 2):`);
+        body.push(`            ${annOut}.draw_rectangle(_tag.rect(), color=(0, 255, 0))`);
+        body.push(`            ${annOut}.draw_cross(_tag.cx(), _tag.cy(), color=(0, 255, 0))`);
+        body.push(`            _tp = {"id": _tag.id(), "cx": _tag.cx(), "cy": _tag.cy(), "tx": round(_tag.x_translation(), 2), "ty": round(_tag.y_translation(), 2), "tz": round(_tag.z_translation(), 2), "rx": round(math.degrees(_tag.x_rotation()), 1), "ry": round(math.degrees(_tag.y_rotation()), 1), "rz": round(math.degrees(_tag.z_rotation()), 1)}`);
+        body.push(`            ${tagsOut}.append(_tp)`);
+        body.push(`            ${poseOut} = _tp`);
+        break;
+      }
+      case 'code_scanner': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const payloadOut = outVar(node.id, 'payload');
+        const codesOut = outVar(node.id, 'codes');
+        const annOut = outVar(node.id, 'annotated');
+        const codeType = String(node.params.codeType ?? 'QRCODE');
+        const method =
+          codeType === 'BARCODE'
+            ? 'find_barcodes'
+            : codeType === 'DATAMATRIX'
+              ? 'find_datamatrices'
+              : 'find_qrcodes';
+        body.push(`    ${annOut} = ${imgIn}`);
+        body.push(`    ${payloadOut}, ${codesOut} = "", []`);
+        body.push(`    if ${annOut} is not None:`);
+        body.push(`        for _c in ${annOut}.${method}():`);
+        if (node.params.drawBox !== false) {
+          body.push(`            ${annOut}.draw_rectangle(_c.rect(), color=(0, 255, 255))`);
+        }
+        body.push(`            ${payloadOut} = _c.payload()`);
+        body.push(`            ${codesOut}.append({"payload": ${payloadOut}, "rect": _c.rect(), "cx": _c.x() + _c.w() // 2, "cy": _c.y() + _c.h() // 2})`);
+        break;
+      }
+
+      // --- DISPLAY & OSD ---
       case 'lcd_display': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const overlayIn = resolveInput(node.id, 'trigger', 'None');
@@ -595,6 +1347,23 @@ export function compileFlowGraphToMicroPython(
         body.push(`        lcd_${v}.write(${imgOut})`);
         break;
       }
+      case 'osd_annotator': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const lblIn = resolveInput(node.id, 'label', '""');
+        const imgOut = outVar(node.id, 'image');
+        body.push(`    ${imgOut} = ${imgIn}`);
+        body.push(`    if ${imgOut} is not None:`);
+        body.push(`        ${imgOut}.draw_string(${pyNum(node.params.x, 4)}, ${pyNum(node.params.y, 4)}, ${pyStr(node.params.prefix ?? 'VAL:')} + str(${lblIn}), color=(255, 255, 0))`);
+        if (node.params.showFps !== false) {
+          body.push(`        ${imgOut}.draw_string(4, max(0, ${imgOut}.height() - 12), "FPS:%.1f" % clock.fps(), color=(0, 255, 0))`);
+        }
+        if (node.params.showCrosshair) {
+          body.push(`        ${imgOut}.draw_cross(${imgOut}.width() // 2, ${imgOut}.height() // 2, color=(255, 255, 255))`);
+        }
+        break;
+      }
+
+      // --- PERIPHERALS & COMM ---
       case 'sd_card_storage': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const saveTrig = resolveInput(node.id, 'trigger', 'frame_idx % 30 == 0');
@@ -605,6 +1374,20 @@ export function compileFlowGraphToMicroPython(
         );
         body.push(`        except Exception as _sd_err:`);
         body.push(`            print("SD save error:", _sd_err)`);
+        break;
+      }
+      case 'mjpeg_recorder': {
+        const imgIn = resolveInput(node.id, 'image', 'None');
+        const recTrig = resolveInput(node.id, 'record', 'True');
+        const maxFrames = pyNum(node.params.maxFrames, 300);
+        const qual = pyNum(node.params.quality, 80);
+        body.push(`    if ${imgIn} is not None and bool(${recTrig}) and mjpeg_frames_${v} < ${maxFrames}:`);
+        body.push(`        if mjpeg_${v} is None:`);
+        body.push(`            mjpeg_${v} = mjpeg.Mjpeg(${pyStr(node.params.filepath ?? '/sd/clip.mjpeg')})`);
+        body.push(`        mjpeg_${v}.add_frame(${imgIn}, quality=${qual})`);
+        body.push(`        mjpeg_frames_${v} += 1`);
+        body.push(`        if mjpeg_frames_${v} >= ${maxFrames}:`);
+        body.push(`            mjpeg_${v}.close(clock.fps())`);
         break;
       }
       case 'sd_card_mount': {
@@ -627,21 +1410,145 @@ export function compileFlowGraphToMicroPython(
         }
         break;
       }
-      case 'pwm_buzzer': {
-        const trigIn = resolveInput(node.id, 'enable', 'False');
-        const duty = pyNum(node.params.dutyPct, 50);
-        body.push(`    pwm_ch_${v}.pulse_width_percent(${duty} if bool(${trigIn}) else 0)`);
+      case 'uart_serial': {
+        const txIn = resolveInput(node.id, 'tx_data', 'None');
+        const rxOut = outVar(node.id, 'rx_data');
+        body.push(`    if ${txIn} is not None:`);
+        body.push(`        uart_${v}.write(str(${txIn}) + "\\r\\n")`);
+        body.push(`    ${rxOut} = uart_${v}.readline().decode("utf-8", "ignore").strip() if uart_${v}.any() else ""`);
         break;
       }
+      case 'i2c_sensor': {
+        const out = outVar(node.id, 'reading');
+        body.push(`    try:`);
+        body.push(`        ${out} = i2c_${v}.readfrom(i2c_addr_${v}, 2)[0]`);
+        body.push(`    except Exception:`);
+        body.push(`        ${out} = -1`);
+        break;
+      }
+      case 'spi_device': {
+        const txIn = resolveInput(node.id, 'tx', 'b"\\x00"');
+        const rxOut = outVar(node.id, 'rx');
+        body.push(`    _spi_tx_${v} = ${txIn}`);
+        body.push(`    ${rxOut} = spi_${v}.read(4, 0x00) if _spi_tx_${v} is not None else b""`);
+        break;
+      }
+      case 'can_bus': {
+        const txIn = resolveInput(node.id, 'tx_msg', 'None');
+        const rxOut = outVar(node.id, 'rx_msg');
+        body.push(`    if ${txIn} is not None:`);
+        body.push(`        can_${v}.send(str(${txIn}).encode()[:8], can_id_${v})`);
+        body.push(`    ${rxOut} = can_${v}.recv(0) if can_${v}.any(0) else None`);
+        break;
+      }
+
+      // --- GPIO & HARDWARE ---
       case 'onboard_led': {
         const stateIn = resolveInput(node.id, 'state', 'False');
         const activeHigh = node.params.activeHigh !== false;
         body.push(`    led_${v}.value(${activeHigh ? '1' : '0'} if bool(${stateIn}) else ${activeHigh ? '0' : '1'})`);
         break;
       }
+      case 'push_button': {
+        const out = outVar(node.id, 'pressed');
+        const pullUp = String(node.params.pullMode ?? 'PULL_UP') === 'PULL_UP';
+        body.push(`    ${out} = (btn_${v}.value() == ${pullUp ? '0' : '1'})`);
+        break;
+      }
+      case 'pwm_buzzer': {
+        const trigIn = resolveInput(node.id, 'enable', 'False');
+        const duty = pyNum(node.params.dutyPct, 50);
+        body.push(`    pwm_ch_${v}.pulse_width_percent(${duty} if bool(${trigIn}) else 0)`);
+        break;
+      }
+      case 'servo_controller': {
+        const angIn = resolveInput(node.id, 'angle', '0.0');
+        const minDeg = pyNum(node.params.minDeg, -90);
+        const maxDeg = pyNum(node.params.maxDeg, 90);
+        body.push(`    _ang_${v} = max(${minDeg}, min(${maxDeg}, float(${angIn})))`);
+        body.push(`    _duty_${v} = 5.0 + ((_ang_${v} - (${minDeg})) / (${Math.max(1, maxDeg - minDeg)})) * 5.0`);
+        body.push(`    servo_ch_${v}.pulse_width_percent(_duty_${v})`);
+        break;
+      }
       case 'gpio_pin': {
         const levelIn = resolveInput(node.id, 'level', 'False');
         body.push(`    gpio_${v}.value(1 if bool(${levelIn}) else 0)`);
+        break;
+      }
+      case 'adc_input': {
+        const out = outVar(node.id, 'voltage');
+        body.push(`    ${out} = int((adc_${v}.read() * 3300) / 4095)`);
+        break;
+      }
+      case 'dac_output': {
+        const valIn = resolveInput(node.id, 'value', '0');
+        const maxVal = pyNum(node.params.bits, 12) === 8 ? 255 : 4095;
+        body.push(`    dac_${v}.write(max(0, min(${maxVal}, int(${valIn}))))`);
+        break;
+      }
+
+      // --- LOGIC & CONTROL ---
+      case 'decision_logic': {
+        const detIn = resolveInput(node.id, 'detections', '[]');
+        const btnIn = resolveInput(node.id, 'button', 'False');
+        const condRaw = String(node.params.condition || 'len(detections) > 0').replace(/\r?\n/g, ' ');
+        const sdOut = outVar(node.id, 'sd_log');
+        const dispOut = outVar(node.id, 'display_out');
+        const vcpOut = outVar(node.id, 'vcp_tx');
+        const alarmOut = outVar(node.id, 'alarm_out');
+        body.push(`    detections = ${detIn}`);
+        body.push(`    button_pressed = bool(${btnIn})`);
+        body.push(`    _cond_${v} = bool((${condRaw}) or button_pressed)`);
+        body.push(`    ${sdOut} = _cond_${v}`);
+        body.push(`    ${dispOut} = {"active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);
+        body.push(`    ${vcpOut} = {"frame": frame_idx, "active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);
+        body.push(`    ${alarmOut} = _cond_${v} and ${pyBool(node.params.alertOnMatch, true)}`);
+        break;
+      }
+      case 'pid_controller': {
+        const errIn = resolveInput(node.id, 'error', '0.0');
+        const out = outVar(node.id, 'output');
+        const kp = pyNum(node.params.kp, 0.45);
+        const ki = pyNum(node.params.ki, 0.02);
+        const kd = pyNum(node.params.kd, 0.12);
+        const sp = pyNum(node.params.setpoint, 0.0);
+        const lim = pyNum(node.params.outLimit, 90.0);
+        body.push(`    _now_${v} = time.ticks_ms()`);
+        body.push(`    _dt_${v} = max(0.001, time.ticks_diff(_now_${v}, pid_t_${v}) / 1000.0)`);
+        body.push(`    pid_t_${v} = _now_${v}`);
+        body.push(`    _e_${v} = (${sp}) - float(${errIn})`);
+        body.push(`    pid_i_${v} = max(-${lim}, min(${lim}, pid_i_${v} + _e_${v} * _dt_${v}))`);
+        body.push(`    _d_${v} = (_e_${v} - pid_prev_${v}) / _dt_${v}`);
+        body.push(`    pid_prev_${v} = _e_${v}`);
+        body.push(`    ${out} = max(-${lim}, min(${lim}, (${kp}) * _e_${v} + (${ki}) * pid_i_${v} + (${kd}) * _d_${v}))`);
+        break;
+      }
+      case 'timer_trigger': {
+        const out = outVar(node.id, 'tick');
+        const intervalMs = pyNum(node.params.intervalMs, 1000);
+        body.push(`    _now_${v} = time.ticks_ms()`);
+        body.push(`    ${out} = time.ticks_diff(_now_${v}, last_tick_${v}) >= ${intervalMs}`);
+        body.push(`    if ${out}:`);
+        body.push(`        last_tick_${v} = _now_${v}`);
+        break;
+      }
+      case 'threshold_comparator': {
+        const valIn = resolveInput(node.id, 'value', '0');
+        const out = outVar(node.id, 'triggered');
+        const opRaw = String(node.params.operator ?? '>');
+        const safeOp = ['>', '>=', '<', '<=', '==', '!='].includes(opRaw) ? opRaw : '>';
+        const thresh = pyNum(node.params.threshold, 1);
+        body.push(`    ${out} = (float(${valIn}) ${safeOp} ${thresh})`);
+        break;
+      }
+      case 'signal_latch': {
+        const trigIn = resolveInput(node.id, 'trigger', 'False');
+        const out = outVar(node.id, 'active');
+        const holdMs = pyNum(node.params.holdMs, 1500);
+        body.push(`    _now_${v} = time.ticks_ms()`);
+        body.push(`    if bool(${trigIn}):`);
+        body.push(`        latch_until_${v} = time.ticks_add(_now_${v}, ${holdMs})`);
+        body.push(`    ${out} = (time.ticks_diff(latch_until_${v}, _now_${v}) > 0)`);
         break;
       }
       default:

@@ -1175,23 +1175,23 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
         </div>
       </div>
 
-      {/* Original Flat-Lay Board Reference Photo Modal */}
+      {/* Self-Contained WeAct STM32H743VIT6 Hardware Pinout Reference Modal */}
       {showPhotoModal && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6"
           onClick={() => setShowPhotoModal(false)}
         >
           <div
-            className="bg-white rounded-xl border border-[#E7E2D6] max-w-2xl w-full p-4 shadow-2xl"
+            className="bg-white rounded-xl border border-[#E7E2D6] max-w-2xl w-full p-4 shadow-2xl max-h-[82vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center justify-between mb-3 shrink-0">
               <div>
                 <h3 className="text-sm font-semibold text-[#1F2328]">
-                  WeAct Studio STM32H7XX Original PCB — Front &amp; Back Pinout Silkscreen
+                  WeAct Studio STM32H743VIT6 — Complete 2×21 Dual-Row Pinout Reference
                 </h3>
                 <p className="text-xs text-[#5F6672]">
-                  41.0mm × 65.5mm (1:1.60) · 2×21 Dual-Row Headers · 0.96&quot; TFT · 24-Pin DVP Camera · MicroSD
+                  41.0mm × 65.5mm (1:1.60) · Cortex-M7 480MHz · 0.96&quot; ST7789 SPI4 · 24-Pin DVP Camera · SDMMC1
                 </p>
               </div>
               <button
@@ -1202,11 +1202,33 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <img
-              src="/assets/aistudio/IMG_42334e22-14c7-4b8f-a703-b893d1411fec_ed52d8c3.jpg"
-              alt="Original WeAct Studio STM32H7XX Front and Back PCB"
-              className="w-full h-auto rounded-lg border border-[#E7E2D6]"
-            />
+            <div className="overflow-y-auto grid grid-cols-2 gap-3 text-[11px] font-mono">
+              {(['left', 'right'] as const).map((side) => (
+                <div key={side} className="border border-[#E7E2D6] rounded-lg overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-[#FBF9F1] border-b border-[#E7E2D6] font-semibold text-[#1F2328] uppercase">
+                    {side === 'left' ? 'Left Header (Outer / Inner)' : 'Right Header (Inner / Outer)'}
+                  </div>
+                  <div className="divide-y divide-[#F3EFE6]">
+                    {Array.from({ length: 21 }).map((_, rowIdx) => {
+                      const rowPins = pins.filter((p) => p.side === side && p.index === rowIdx);
+                      const first = rowPins.find((p) => p.row === (side === 'left' ? 'outer' : 'inner'));
+                      const second = rowPins.find((p) => p.row === (side === 'left' ? 'inner' : 'outer'));
+                      return (
+                        <div key={rowIdx} className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]">
+                          <span className="text-[#9CA3AF] w-4">#{rowIdx + 1}</span>
+                          <span className="flex-1 truncate text-[#1F2328]">
+                            <strong>{first?.portName}</strong> {first && first.activeFunction !== 'Unassigned' ? `(${first.activeFunction})` : ''}
+                          </span>
+                          <span className="flex-1 truncate text-right text-[#374151]">
+                            <strong>{second?.portName}</strong> {second && second.activeFunction !== 'Unassigned' ? `(${second.activeFunction})` : ''}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
