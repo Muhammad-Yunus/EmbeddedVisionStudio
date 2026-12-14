@@ -1,0 +1,267 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Terminal,
+  FileText,
+  AlertTriangle,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+import { GraphProblem, LogEntry } from '../types/studio';
+
+interface ConsolePanelProps {
+  logs: LogEntry[];
+  problems: GraphProblem[];
+  baudRate: number;
+  onChangeBaudRate: (baud: number) => void;
+  onClearLogs: () => void;
+  onSendSerialCommand: (cmd: string, lineEnding: string) => void;
+  onSelectProblemNode: (nodeId?: string) => void;
+  isConnected: boolean;
+}
+
+export const ConsolePanel: React.FC<ConsolePanelProps> = ({
+  logs,
+  problems,
+  baudRate,
+  onChangeBaudRate,
+  onClearLogs,
+  onSendSerialCommand,
+  onSelectProblemNode,
+  isConnected,
+}) => {
+  const [activeTab, setActiveTab] = useState<'system' | 'serial' | 'problems'>('serial');
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [collapsed, setCollapsed] = useState(false);
+  const [commandInput, setCommandInput] = useState('');
+  const [lineEnding, setLineEnding] = useState<'CRLF' | 'LF' | 'CR' | 'NONE'>('CRLF');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const visibleLogs = logs.filter((entry) =>
+    activeTab === 'system' ? entry.channel === 'system' : entry.channel === 'serial'
+  );
+
+  useEffect(() => {
+    if (autoScroll && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+    }
+  }, [visibleLogs.length, autoScroll, activeTab]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commandInput.trim()) return;
+    const endingMap = {
+      CRLF: '\r\n',
+      LF: '\n',
+      CR: '\r',
+      NONE: '',
+    };
+    onSendSerialCommand(commandInput, endingMap[lineEnding]);
+    setCommandInput('');
+  };
+
+  return (
+    <section
+      className={`shrink-0 bg-[#FAF9F5] border-t border-[#E5E1D8] flex flex-col transition-all ${
+        collapsed ? 'h-[40px]' : 'h-[238px]'
+      }`}
+    >
+      {/* Top Tab & Controls Bar matching mockup */}
+      <div className="h-[40px] px-3 border-b border-[#E8E4DA] flex items-center justify-between gap-3 shrink-0 select-none">
+        {/* Left Tabs */}
+        <div className="flex items-center gap-4 h-full">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('system');
+              if (collapsed) setCollapsed(false);
+            }}
+            className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'system'
+                ? 'border-[#C99513] text-[#B8860B]'
+                : 'border-transparent text-[#374151] hover:text-[#1F2328]'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span>System Log</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('serial');
+              if (collapsed) setCollapsed(false);
+            }}
+            className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'serial'
+                ? 'border-[#C99513] text-[#B8860B]'
+                : 'border-transparent text-[#374151] hover:text-[#1F2328]'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Serial Monitor</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('problems');
+              if (collapsed) setCollapsed(false);
+            }}
+            className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'problems'
+                ? 'border-[#C99513] text-[#B8860B]'
+                : 'border-transparent text-[#374151] hover:text-[#1F2328]'
+            }`}
+          >
+            <AlertTriangle
+              className={`w-3.5 h-3.5 ${problems.length > 0 ? 'text-[#D97706]' : ''}`}
+            />
+            <span>Problems [{problems.length}]</span>
+          </button>
+        </div>
+
+        {/* Right Controls: Baud rate, Clear, Auto-scroll, Collapse */}
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Serial Baud Rate"
+            value={baudRate}
+            onChange={(e) => onChangeBaudRate(Number(e.target.value))}
+            className="h-7 px-2 rounded-md border border-[#DCD7CC] bg-white text-[11.5px] font-mono text-[#1F2328] focus:outline-none focus:border-[#C99513]"
+          >
+            <option value={115200}>115200 baud</option>
+            <option value={230400}>230400 baud</option>
+            <option value={460800}>460800 baud</option>
+            <option value={921600}>921600 baud</option>
+            <option value={9600}>9600 baud</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={onClearLogs}
+            className="h-7 px-2.5 rounded-md border border-[#DCD7CC] bg-white hover:bg-[#F3EFE6] text-[11.5px] font-medium text-[#374151] inline-flex items-center gap-1 transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-[#6B7280]" />
+            <span>Clear</span>
+          </button>
+
+          <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[#374151] cursor-pointer ml-1">
+            <input
+              type="checkbox"
+              checked={autoScroll}
+              onChange={(e) => setAutoScroll(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-[#C99513]"
+            />
+            <span className="whitespace-nowrap">Auto-scroll</span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            title={collapsed ? 'Expand Console' : 'Collapse Console'}
+            className="p-1 rounded hover:bg-[#EDE8DC] text-[#5F6672]"
+          >
+            {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Console Output Area */}
+      {!collapsed && (
+        <>
+          <div
+            ref={scrollContainerRef}
+            className="flex-1 overflow-y-auto bg-white px-3.5 py-2 font-mono text-[11.5px] leading-[1.55] text-[#1F2328] tabular-nums"
+          >
+            {activeTab === 'problems' ? (
+              problems.length === 0 ? (
+                <div className="text-[#6B7280] py-2">
+                  No execution graph or STM32H743 pinout conflicts detected.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {problems.map((prob) => (
+                    <button
+                      key={prob.id}
+                      type="button"
+                      onClick={() => onSelectProblemNode(prob.nodeId)}
+                      className="w-full text-left px-2.5 py-1.5 rounded border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] flex items-center gap-2 text-[11.5px]"
+                    >
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          prob.severity === 'error' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                        }`}
+                      />
+                      <span className="font-semibold uppercase text-[10px] text-[#92400E]">
+                        {prob.severity}
+                      </span>
+                      <span className="text-[#1F2328]">{prob.message}</span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : visibleLogs.length === 0 ? (
+              <div className="text-[#6B7280] py-1">
+                {activeTab === 'serial'
+                  ? 'Serial Monitor idle. Connect a WeAct STM32H743 via USB to receive live OpenMV stdout / MicroPython REPL output.'
+                  : 'System log ready.'}
+              </div>
+            ) : (
+              visibleLogs.map((entry) => (
+                <div key={entry.id} className="whitespace-pre-wrap break-all">
+                  <span className="text-[#6B7280] mr-2">[{entry.timestamp}]</span>
+                  <span
+                    className={
+                      entry.direction === 'error'
+                        ? 'text-[#DC2626]'
+                        : entry.direction === 'tx'
+                          ? 'text-[#B45309]'
+                          : 'text-[#1F2328]'
+                    }
+                  >
+                    {entry.direction === 'tx' ? `> ${entry.text}` : entry.text}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Bottom Serial Command Bar matching mockup */}
+          <form
+            onSubmit={handleSubmit}
+            className="px-3 py-2 bg-[#FAF9F5] border-t border-[#E8E4DA] flex items-center gap-2 shrink-0"
+          >
+            <input
+              type="text"
+              value={commandInput}
+              onChange={(e) => setCommandInput(e.target.value)}
+              placeholder={
+                isConnected
+                  ? 'Send serial command...'
+                  : 'Send serial command (connect STM32H743 USB first)...'
+              }
+              className="flex-1 h-8 px-3 rounded-md bg-white border border-[#DCD7CC] text-[12px] text-[#1F2328] placeholder-[#9CA3AF] focus:outline-none focus:border-[#C99513]"
+            />
+            <button
+              type="submit"
+              className="h-8 px-4 rounded-md bg-[#C99513] hover:bg-[#B3830E] text-white text-[12px] font-semibold transition-colors whitespace-nowrap"
+            >
+              Send
+            </button>
+            <select
+              aria-label="Line Ending"
+              value={lineEnding}
+              onChange={(e) => setLineEnding(e.target.value as 'CRLF' | 'LF' | 'CR' | 'NONE')}
+              className="h-8 px-2.5 rounded-md bg-white border border-[#DCD7CC] text-[12px] text-[#374151] focus:outline-none focus:border-[#C99513]"
+            >
+              <option value="CRLF">NL &amp; CR</option>
+              <option value="LF">NL</option>
+              <option value="CR">CR</option>
+              <option value="NONE">None</option>
+            </select>
+          </form>
+        </>
+      )}
+    </section>
+  );
+};

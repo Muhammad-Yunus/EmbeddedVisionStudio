@@ -1,0 +1,1217 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { StudioHeader, WorkspaceViewMode } from './components/StudioHeader';
+import { PinoutPanel } from './components/PinoutPanel';
+import { NodeLibrary } from './components/NodeLibrary';
+import { FlowCanvas } from './components/FlowCanvas';
+import { ConsolePanel } from './components/ConsolePanel';
+import { VideoStreamPanel } from './components/VideoStreamPanel';
+import { CodeEditorPanel } from './components/CodeEditorPanel';
+import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
+import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NodeTemplate } from './data/nodeCatalog';
+import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
+import { ATTR_IDS, DecodedOpenMVFrame, OpenMVSerialDriver } from './hardware/openmvProtocol';
+import {
+  listSdCardHardware,
+  readAdcPinHardware,
+  readGpioPinHardware,
+  scanI2cBusHardware,
+  writeGpioPinHardware,
+  writePwmPinHardware,
+} from './hardware/peripheralRpc';
+import {
+  computeRgbHistogram,
+  detectColorBlobs,
+  drawLiveOverlays,
+} from './hardware/visionProcessor';
+import {
+  ConnectionMode,
+  DeviceInfo,
+  FlowEdge,
+  FlowNode,
+  HistogramData,
+  LiveFrameStats,
+  LogEntry,
+  PinCategory,
+  Stm32PinConfig,
+} from './types/studio';
+
+const STORAGE_KEY_PROJECT = 'weact_openmv_studio_project_v2';
+
+function getTimestamp(): string {
+  const now = new Date();
+  return now.toTimeString().slice(0, 8);
+}
+
+export default function App() {
+  // === Workspace Layout State ===
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('graph');
+  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showNodePreviews, setShowNodePreviews] = useState(true);
+  const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  // === STM32H743 Pinout & Software Module State ===
+  const [pins, setPins] = useState<Stm32PinConfig[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.pins) && parsed.pins.length > 0) return parsed.pins;
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return INITIAL_STM32H743_PINS;
+  });
+
+  const [softwareModules, setSoftwareModules] = useState<string[]>(['sensor', 'image', 'time', 'pyb']);
+
+  // === Visual Flow Graph State ===
+  const [nodes, setNodes] = useState<FlowNode[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) return parsed.nodes;
+      }
+    } catch {
+      // ignore
+    }
+    return INITIAL_FLOW_NODES;
+  });
+
+  const [edges, setEdges] = useState<FlowEdge[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.edges)) return parsed.edges;
+      }
+    } catch {
+      // ignore
+    }
+    return INITIAL_FLOW_EDGES;
+  });
+
+  const [customCode, setCustomCode] = useState<string | null>(null);
+
+  // === Hardware USB Connection & Live Video State ===
+  const serialDriverRef = useRef<OpenMVSerialDriver>(new OpenMVSerialDriver());
+  const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rawFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const uvcVideoRef = useRef<HTMLVideoElement | null>(null);
+  const uvcStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>('disconnected');
+  const [baudRate, setBaudRate] = useState<number>(115200);
+  const [fbEnabled, setFbEnabled] = useState<boolean>(true);
+  const [isStreamPaused, setIsStreamPaused] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [uvcDevices, setUvcDevices] = useState<MediaDeviceInfo[]>([]);
+
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo>({
+    portLabel: 'USB — STM32H743',
+    architecture: 'WeAct STM32H743VIT6',
+    firmwareVersion: '—',
+    sensorName: '—',
+    scriptRunning: false,
+  });
+
+  const [frameStats, setFrameStats] = useState<LiveFrameStats>({
+    width: 0,
+    height: 0,
+    pixelFormat: 'RGB565',
+    fps: 0,
+    frameCount: 0,
+    byteLength: 0,
+    transferMs: 0,
+  });
+  const [frameVersion, setFrameVersion] = useState(0);
+  const [histogram, setHistogram] = useState<HistogramData | null>(null);
+  const [isDeploying, setIsDeploying] = useState(false);
+  const [isIoBusy, setIsIoBusy] = useState(false);
+  const [pinLiveValues, setPinLiveValues] = useState<Record<string, string>>({});
+
+  // Double-buffered USB frame staging queue: USB bulk reader writes latest decoded frame here,
+  // decoupled rAF presenter renders smoothly without blocking Web Serial reads.
+  const bufferedUsbFrameRef = useRef<DecodedOpenMVFrame | null>(null);
+
+  // === Real Camera Processing Controls ===
+  const [thresholdGain, setThresholdGain] = useState<number>(52);
+  const [showColorTracking, setShowColorTracking] = useState<boolean>(true);
+  const [showGridOverlay, setShowGridOverlay] = useState<boolean>(false);
+  const [showFpsOverlay, setShowFpsOverlay] = useState<boolean>(true);
+
+  // Refs to read fresh overlay/control flags inside high-FPS loops without restarting loops
+  const controlsRef = useRef({
+    isStreamPaused,
+    thresholdGain,
+    showColorTracking,
+    showGridOverlay,
+    showFpsOverlay,
+    fbEnabled,
+  });
+  controlsRef.current = {
+    isStreamPaused,
+    thresholdGain,
+    showColorTracking,
+    showGridOverlay,
+    showFpsOverlay,
+    fbEnabled,
+  };
+
+  // === Logs & Latest REPL Line (strictly real events, zero fabricated telemetry) ===
+  const [logs, setLogs] = useState<LogEntry[]>(() => [
+    {
+      id: 'init_sys_1',
+      timestamp: getTimestamp(),
+      channel: 'system',
+      direction: 'info',
+      text: 'WeAct OpenMV Studio initialized for STM32H743VIT6 (2x21 Dual-Row). Ready for USB connection.',
+    },
+  ]);
+  const [latestReplLine, setLatestReplLine] = useState<string>(
+    'Standby — Connect OpenMV STM32H743 via USB'
+  );
+
+  const appendLog = useCallback(
+    (
+      channel: 'system' | 'serial',
+      text: string,
+      direction: 'rx' | 'tx' | 'info' | 'error' = 'info'
+    ) => {
+      const cleaned = text.replace(/\r/g, '').trimEnd();
+      if (!cleaned) return;
+      const lines = cleaned.split('\n');
+      const ts = getTimestamp();
+      setLogs((prev) => {
+        const next = [
+          ...prev,
+          ...lines.map((line, i) => ({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${i}`,
+            timestamp: ts,
+            channel,
+            direction,
+            text: line,
+          })),
+        ];
+        return next.slice(-500);
+      });
+      if (channel === 'serial' || direction === 'error') {
+        setLatestReplLine(lines[lines.length - 1]);
+      }
+    },
+    []
+  );
+
+  // === Compile Graph to MicroPython & Validate DAG/Pinout ===
+  const compilation = useMemo(
+    () => compileFlowGraphToMicroPython(nodes, edges, pins, softwareModules),
+    [nodes, edges, pins, softwareModules]
+  );
+
+  const activeCode = customCode ?? compilation.code;
+
+  const activeResources = useMemo(() => {
+    const s = new Set<string>();
+    nodes.forEach((n) => {
+      if (n.peripheralResource) s.add(n.peripheralResource);
+    });
+    pins.forEach((p) => {
+      if (p.peripheralGroup && p.category !== 'unassigned') s.add(p.peripheralGroup);
+    });
+    return s;
+  }, [nodes, pins]);
+
+  const boundPinsFromGraph = useMemo(() => {
+    const s = new Set<string>();
+    nodes.forEach((n) => n.boundPins?.forEach((p) => s.add(p)));
+    return s;
+  }, [nodes]);
+
+  // === Shared Frame Ingestion Pipeline (OpenMV VCP & USB UVC both pipe real pixels here) ===
+  const fpsWindowRef = useRef<{ timestamps: number[]; frameCount: number }>({
+    timestamps: [],
+    frameCount: 0,
+  });
+
+  const processLiveFrameSource = useCallback(
+    (
+      source: CanvasImageSource | ImageData,
+      width: number,
+      height: number,
+      pixelFormat: string,
+      byteLength: number,
+      transferMs = 0
+    ) => {
+      const mainCanvas = mainCanvasRef.current;
+      if (!mainCanvas) return;
+
+      // Lazy create offscreen raw canvas for node previews & pixel analysis
+      if (!rawFrameCanvasRef.current) {
+        rawFrameCanvasRef.current = document.createElement('canvas');
+      }
+      const rawCanvas = rawFrameCanvasRef.current;
+      if (rawCanvas.width !== width || rawCanvas.height !== height) {
+        rawCanvas.width = width;
+        rawCanvas.height = height;
+      }
+      const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+      if (!rawCtx) return;
+
+      if (source instanceof ImageData) {
+        rawCtx.putImageData(source, 0, 0);
+      } else {
+        rawCtx.drawImage(source, 0, 0, width, height);
+      }
+
+      // Compute real FPS over rolling 1-second window
+      const now = performance.now();
+      fpsWindowRef.current.frameCount += 1;
+      fpsWindowRef.current.timestamps.push(now);
+      while (
+        fpsWindowRef.current.timestamps.length > 0 &&
+        now - fpsWindowRef.current.timestamps[0] > 1000
+      ) {
+        fpsWindowRef.current.timestamps.shift();
+      }
+      const fps = fpsWindowRef.current.timestamps.length;
+      const frameCount = fpsWindowRef.current.frameCount;
+
+      // Extract real pixels for real RGB histogram & real blob tracking
+      const imageData = rawCtx.getImageData(0, 0, width, height);
+      const hist = computeRgbHistogram(imageData);
+      const blobs = controlsRef.current.showColorTracking
+        ? detectColorBlobs(imageData, controlsRef.current.thresholdGain)
+        : [];
+
+      // Render into main visible right-hand video canvas
+      if (mainCanvas.width !== width || mainCanvas.height !== height) {
+        mainCanvas.width = width;
+        mainCanvas.height = height;
+      }
+      const mainCtx = mainCanvas.getContext('2d');
+      if (mainCtx) {
+        mainCtx.drawImage(rawCanvas, 0, 0, width, height);
+        drawLiveOverlays(mainCtx, width, height, {
+          showColorTracking: controlsRef.current.showColorTracking,
+          showGrid: controlsRef.current.showGridOverlay,
+          showFpsOverlay: controlsRef.current.showFpsOverlay,
+          blobs,
+          fps,
+          frameCount,
+        });
+      }
+
+      setHistogram(hist);
+      setFrameStats({
+        width,
+        height,
+        pixelFormat,
+        fps,
+        frameCount,
+        byteLength,
+        transferMs,
+      });
+      setFrameVersion((v) => v + 1);
+    },
+    []
+  );
+
+  // === Stop Any Active Recording Cleanly ===
+  const stopRecording = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, []);
+
+  // === Disconnect All Active Hardware Streams ===
+  const handleDisconnect = useCallback(async () => {
+    stopRecording();
+
+    if (uvcStreamRef.current) {
+      uvcStreamRef.current.getTracks().forEach((t) => t.stop());
+      uvcStreamRef.current = null;
+    }
+    if (uvcVideoRef.current) {
+      uvcVideoRef.current.srcObject = null;
+    }
+
+    if (bufferedUsbFrameRef.current?.bitmap) {
+      bufferedUsbFrameRef.current.bitmap.close();
+    }
+    bufferedUsbFrameRef.current = null;
+    await serialDriverRef.current.disconnect();
+    setConnectionMode('disconnected');
+    setPinLiveValues({});
+    setDeviceInfo({
+      portLabel: 'USB — STM32H743',
+      architecture: 'WeAct STM32H743VIT6',
+      firmwareVersion: '—',
+      sensorName: '—',
+      scriptRunning: false,
+    });
+    setFrameStats({
+      width: 0,
+      height: 0,
+      pixelFormat: 'RGB565',
+      fps: 0,
+      frameCount: 0,
+      byteLength: 0,
+      transferMs: 0,
+    });
+    setHistogram(null);
+    fpsWindowRef.current = { timestamps: [], frameCount: 0 };
+    setLatestReplLine('Disconnected — Connect OpenMV STM32H743 via USB');
+    appendLog('system', 'Hardware USB connection closed.', 'info');
+  }, [appendLog, stopRecording]);
+
+  // === Connect: OpenMV USB VCP Binary Debug Protocol ===
+  const handleConnectOpenMV = useCallback(async () => {
+    try {
+      await handleDisconnect();
+      appendLog('system', `Requesting USB VCP Serial port (${baudRate} baud)...`, 'info');
+      const driver = serialDriverRef.current;
+      const { usbVid, usbPid } = await driver.connect(baudRate, 'openmv-vcp', undefined, () => {
+        setConnectionMode('disconnected');
+        appendLog('system', 'USB VCP device disconnected.', 'error');
+      });
+
+      const vidHex = usbVid ? `0x${usbVid.toString(16).toUpperCase().padStart(4, '0')}` : 'USB';
+      const pidHex = usbPid ? `0x${usbPid.toString(16).toUpperCase().padStart(4, '0')}` : 'VCP';
+      const portLabel = `VCP ${vidHex}:${pidHex}`;
+
+      let fw = 'OpenMV';
+      let arch = 'STM32H743VIT6';
+      let sensorName = 'Detected';
+      try {
+        fw = await driver.getFirmwareVersion();
+        arch = await driver.getArchString();
+        sensorName = await driver.getSensorId();
+        await driver.setFramebufferEnable(controlsRef.current.fbEnabled);
+      } catch (probeErr) {
+        appendLog(
+          'system',
+          `USBDBG handshake warning: ${
+            probeErr instanceof Error ? probeErr.message : String(probeErr)
+          }. Board may be in MicroPython REPL mode.`,
+          'error'
+        );
+      }
+
+      setDeviceInfo({
+        portLabel,
+        architecture: arch,
+        firmwareVersion: fw,
+        sensorName,
+        usbVid,
+        usbPid,
+        scriptRunning: false,
+      });
+      setConnectionMode('openmv-vcp');
+      appendLog('serial', `USB VCP connected (${portLabel}) · ${arch} · FW ${fw} · Sensor: ${sensorName}`, 'rx');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog('system', `OpenMV USB VCP connection failed: ${msg}`, 'error');
+    }
+  }, [baudRate, handleDisconnect, appendLog]);
+
+  // === Connect: Raw MicroPython REPL Serial ===
+  const handleConnectRepl = useCallback(async () => {
+    try {
+      await handleDisconnect();
+      appendLog('system', `Opening MicroPython REPL Serial port (${baudRate} baud)...`, 'info');
+      const driver = serialDriverRef.current;
+      const { usbVid, usbPid } = await driver.connect(
+        baudRate,
+        'micropython-repl',
+        (chunk) => {
+          appendLog('serial', chunk, 'rx');
+        },
+        () => {
+          setConnectionMode('disconnected');
+          appendLog('system', 'Serial REPL port disconnected.', 'error');
+        }
+      );
+
+      const portLabel = usbVid
+        ? `REPL 0x${usbVid.toString(16).toUpperCase()}`
+        : `REPL ${baudRate}`;
+      setDeviceInfo({
+        portLabel,
+        architecture: 'STM32H743VIT6 (REPL)',
+        firmwareVersion: 'MicroPython',
+        sensorName: 'Serial Console',
+        usbVid,
+        usbPid,
+        scriptRunning: false,
+      });
+      setConnectionMode('micropython-repl');
+      appendLog('system', `MicroPython REPL connected on ${portLabel}.`, 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog('system', `MicroPython REPL connection failed: ${msg}`, 'error');
+    }
+  }, [baudRate, handleDisconnect, appendLog]);
+
+  // === Refresh Available USB UVC Cameras ===
+  const handleRefreshUvcDevices = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      setUvcDevices(list.filter((d) => d.kind === 'videoinput'));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // === Connect: Real USB UVC Video Capture (`getUserMedia`) ===
+  const handleConnectUvcCamera = useCallback(
+    async (deviceId?: string) => {
+      try {
+        await handleDisconnect();
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('MediaDevices getUserMedia API is unavailable in this browser.');
+        }
+
+        const constraints: MediaStreamConstraints = {
+          video: deviceId
+            ? { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }
+            : { width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        uvcStreamRef.current = stream;
+
+        const videoEl = document.createElement('video');
+        videoEl.srcObject = stream;
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        await videoEl.play();
+        uvcVideoRef.current = videoEl;
+
+        const track = stream.getVideoTracks()[0];
+        const settings = track.getSettings();
+        const label = track.label || 'USB UVC Video';
+
+        setDeviceInfo({
+          portLabel: label.slice(0, 20),
+          architecture: 'USB UVC Camera',
+          firmwareVersion: 'UVC 1.1',
+          sensorName: `${settings.width ?? 640}x${settings.height ?? 480}`,
+          scriptRunning: true,
+        });
+        setConnectionMode('uvc-camera');
+        appendLog('serial', `USB UVC Video connected: ${label} (${settings.width ?? '?'}x${settings.height ?? '?'})`, 'rx');
+        await handleRefreshUvcDevices();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog('system', `USB UVC capture failed: ${msg}`, 'error');
+      }
+    },
+    [handleDisconnect, appendLog, handleRefreshUvcDevices]
+  );
+
+  // === OpenMV USB VCP Double-Buffered Frame Reader + rAF Presenter ===
+  useEffect(() => {
+    if (connectionMode !== 'openmv-vcp') return;
+    let active = true;
+    let rafId = 0;
+    const driver = serialDriverRef.current;
+
+    // Producer loop: continuously pulls stdout & JPEG/RGB565 frames over USB into buffered staging slot
+    const usbReaderLoop = async () => {
+      while (active && driver.isConnected()) {
+        try {
+          const txText = await driver.pollTxBuffer();
+          if (txText) {
+            appendLog('serial', txText, 'rx');
+          }
+
+          if (controlsRef.current.fbEnabled && !controlsRef.current.isStreamPaused) {
+            const frame = await driver.grabFrame();
+            if (frame && active) {
+              // Drop superseded frame cleanly to keep latency minimal while double-buffered
+              if (bufferedUsbFrameRef.current?.bitmap) {
+                bufferedUsbFrameRef.current.bitmap.close();
+              }
+              bufferedUsbFrameRef.current = frame;
+            }
+          }
+        } catch {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        await new Promise((r) => setTimeout(r, 4));
+      }
+    };
+
+    // Consumer loop: presents latest buffered USB frame on display VSync
+    const presentBufferedFrame = () => {
+      const nextFrame = bufferedUsbFrameRef.current;
+      if (nextFrame && active) {
+        bufferedUsbFrameRef.current = null;
+        if (nextFrame.bitmap) {
+          processLiveFrameSource(
+            nextFrame.bitmap,
+            nextFrame.width,
+            nextFrame.height,
+            nextFrame.pixelFormat,
+            nextFrame.byteLength,
+            nextFrame.transferMs
+          );
+          nextFrame.bitmap.close();
+        } else if (nextFrame.imageData) {
+          processLiveFrameSource(
+            nextFrame.imageData,
+            nextFrame.width,
+            nextFrame.height,
+            nextFrame.pixelFormat,
+            nextFrame.byteLength,
+            nextFrame.transferMs
+          );
+        }
+      }
+      if (active) {
+        rafId = requestAnimationFrame(presentBufferedFrame);
+      }
+    };
+
+    void usbReaderLoop();
+    rafId = requestAnimationFrame(presentBufferedFrame);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+      if (bufferedUsbFrameRef.current?.bitmap) {
+        bufferedUsbFrameRef.current.bitmap.close();
+      }
+      bufferedUsbFrameRef.current = null;
+    };
+  }, [connectionMode, appendLog, processLiveFrameSource]);
+
+  // === USB UVC Live Capture Animation Loop ===
+  useEffect(() => {
+    if (connectionMode !== 'uvc-camera') return;
+    let rafId = 0;
+
+    const tick = () => {
+      const videoEl = uvcVideoRef.current;
+      if (
+        videoEl &&
+        videoEl.readyState >= 2 &&
+        videoEl.videoWidth > 0 &&
+        !controlsRef.current.isStreamPaused
+      ) {
+        processLiveFrameSource(
+          videoEl,
+          videoEl.videoWidth,
+          videoEl.videoHeight,
+          'RGB888',
+          videoEl.videoWidth * videoEl.videoHeight * 3
+        );
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [connectionMode, processLiveFrameSource]);
+
+  // === Recording Timer ===
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isRecording]);
+
+  // === Clean up hardware streams on unmount ===
+  useEffect(() => {
+    return () => {
+      if (uvcStreamRef.current) {
+        uvcStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      void serialDriverRef.current.disconnect();
+    };
+  }, []);
+
+  // === Run / Stop / Flash / Reset Hardware Actions ===
+  const handleRunScript = async () => {
+    const driver = serialDriverRef.current;
+    if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
+      try {
+        await driver.stopScript();
+        await driver.setFramebufferEnable(fbEnabled);
+        await driver.execScript(activeCode);
+        setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
+        appendLog('system', `Executed MicroPython graph script (${activeCode.length} bytes) on STM32H743.`, 'info');
+      } catch (err) {
+        appendLog('system', `Script execution failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    } else if (connectionMode === 'micropython-repl' && driver.isConnected()) {
+      try {
+        await driver.execReplPasteScript(activeCode);
+        setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
+        appendLog('system', 'Uploaded & started script via MicroPython REPL Paste Mode.', 'info');
+      } catch (err) {
+        appendLog('system', `REPL upload failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    } else {
+      appendLog(
+        'system',
+        'No STM32H743 board connected. Click Connect -> OpenMV USB VCP or MicroPython REPL to execute script on hardware.',
+        'error'
+      );
+    }
+  };
+
+  const handleStopScript = async () => {
+    const driver = serialDriverRef.current;
+    if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
+      await driver.stopScript().catch(() => {});
+      setDeviceInfo((d) => ({ ...d, scriptRunning: false }));
+      appendLog('system', 'Sent USBDBG_SCRIPT_STOP to STM32H743.', 'info');
+    } else if (connectionMode === 'micropython-repl' && driver.isConnected()) {
+      await driver.sendReplText('\x03\x03').catch(() => {});
+      setDeviceInfo((d) => ({ ...d, scriptRunning: false }));
+      appendLog('system', 'Sent Ctrl-C interrupt to MicroPython REPL.', 'info');
+    }
+  };
+
+  const handleDeployMainPy = async (rebootAfterDeploy: boolean) => {
+    const driver = serialDriverRef.current;
+    if (
+      (connectionMode !== 'openmv-vcp' && connectionMode !== 'micropython-repl') ||
+      !driver.isConnected()
+    ) {
+      appendLog(
+        'system',
+        'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL before deploying main.py.',
+        'error'
+      );
+      return;
+    }
+
+    setIsDeploying(true);
+    try {
+      const res = await driver.deployMainPy(activeCode, {
+        rebootAfterDeploy,
+        runImmediately: !rebootAfterDeploy && connectionMode === 'openmv-vcp',
+      });
+      setDeviceInfo((d) => ({ ...d, scriptRunning: !rebootAfterDeploy }));
+      appendLog(
+        'system',
+        `Deployed main.py (${res.bytesWritten} bytes) to STM32H743 flash via ${res.method}${
+          rebootAfterDeploy ? ' + soft reboot.' : ' and started execution.'
+        }`,
+        'info'
+      );
+    } catch (err) {
+      appendLog(
+        'system',
+        `Deploy main.py failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setIsDeploying(false);
+    }
+  };
+
+  const handleSysResetBoard = async () => {
+    const driver = serialDriverRef.current;
+    if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
+      await driver.sysReset().catch(() => {});
+      appendLog('system', 'Issued USBDBG_SYS_RESET to STM32H743.', 'info');
+    } else if (connectionMode === 'micropython-repl' && driver.isConnected()) {
+      await driver.sendReplText('\x03\x04').catch(() => {});
+      appendLog('system', 'Issued MicroPython soft reset (Ctrl-D) to STM32H743.', 'info');
+    }
+  };
+
+  // === Real Hardware Peripheral Read / Write Handlers over USB ===
+  const runPeripheralIo = async (label: string, fn: () => Promise<void>) => {
+    if (isIoBusy) return;
+    setIsIoBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      appendLog(
+        'system',
+        `${label} error: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setIsIoBusy(false);
+    }
+  };
+
+  const handleReadGpio = (pinName: string) =>
+    void runPeripheralIo(`GPIO Read ${pinName}`, async () => {
+      const res = await readGpioPinHardware(serialDriverRef.current, pinName);
+      if (!res.ok) throw new Error(res.error || 'GPIO read failed');
+      const valStr = res.value === 1 ? 'HIGH (1)' : 'LOW (0)';
+      setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+      appendLog('serial', `[HW READ] Pin ${res.pin} = ${valStr}`, 'rx');
+    });
+
+  const handleWriteGpio = (pinName: string, value: 0 | 1) =>
+    void runPeripheralIo(`GPIO Write ${pinName}`, async () => {
+      const res = await writeGpioPinHardware(serialDriverRef.current, pinName, value);
+      if (!res.ok) throw new Error(res.error || 'GPIO write failed');
+      const valStr = res.value === 1 ? 'HIGH (1)' : 'LOW (0)';
+      setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+      appendLog('serial', `[HW WRITE] Pin ${res.pin} -> ${valStr}`, 'tx');
+    });
+
+  const handleReadAdc = (pinName: string) =>
+    void runPeripheralIo(`ADC Read ${pinName}`, async () => {
+      const res = await readAdcPinHardware(serialDriverRef.current, pinName);
+      if (!res.ok) throw new Error(res.error || 'ADC read failed');
+      const valStr = `${res.millivolts} mV (${res.raw})`;
+      setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+      appendLog('serial', `[HW ADC] ${res.pin} = ${res.millivolts} mV (raw=${res.raw})`, 'rx');
+    });
+
+  const handleWritePwm = (
+    pinName: string,
+    timerNum: number,
+    channelNum: number,
+    freqHz: number,
+    dutyPct: number
+  ) =>
+    void runPeripheralIo(`PWM Write ${pinName}`, async () => {
+      const res = await writePwmPinHardware(
+        serialDriverRef.current,
+        pinName,
+        timerNum,
+        channelNum,
+        freqHz,
+        dutyPct
+      );
+      if (!res.ok) throw new Error(res.error || 'PWM write failed');
+      const valStr = `PWM ${res.freqHz}Hz ${res.dutyPct}%`;
+      setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+      appendLog('serial', `[HW PWM] ${res.pin} TIM${timerNum}CH${channelNum} -> ${res.freqHz} Hz @ ${res.dutyPct}%`, 'tx');
+    });
+
+  const handleScanI2c = (bus: number) =>
+    void runPeripheralIo(`I2C${bus} Scan`, async () => {
+      const res = await scanI2cBusHardware(serialDriverRef.current, bus);
+      if (!res.ok) throw new Error(res.error || 'I2C scan failed');
+      const summary = res.addresses.length > 0 ? res.addresses.join(', ') : 'No devices';
+      appendLog('serial', `[HW I2C${res.bus} SCAN] Found: ${summary}`, 'rx');
+    });
+
+  const handleListSd = (mountPoint = '/sd') =>
+    void runPeripheralIo(`SD Read ${mountPoint}`, async () => {
+      const res = await listSdCardHardware(serialDriverRef.current, mountPoint);
+      if (!res.ok) throw new Error(res.error || 'MicroSD list failed');
+      const list = res.files.length > 0 ? res.files.join(', ') : '(empty)';
+      appendLog('serial', `[HW SD ${res.path}] Files: ${list}`, 'rx');
+    });
+
+  const handleToggleFbEnabled = async (enabled: boolean) => {
+    setFbEnabled(enabled);
+    if (connectionMode === 'openmv-vcp' && serialDriverRef.current.isConnected()) {
+      await serialDriverRef.current.setFramebufferEnable(enabled).catch(() => {});
+    }
+  };
+
+  const handleChangeThresholdGain = (val: number) => {
+    setThresholdGain(val);
+    if (connectionMode === 'openmv-vcp' && serialDriverRef.current.isConnected()) {
+      const gainVal = Math.round((val / 100) * 6);
+      void serialDriverRef.current.writeAttr(ATTR_IDS.GAINCEILING, gainVal).catch(() => {});
+    }
+  };
+
+  const handleSendSerialCommand = async (cmd: string, lineEnding: string) => {
+    const driver = serialDriverRef.current;
+    if (!driver.isConnected()) {
+      appendLog('serial', cmd, 'tx');
+      appendLog('system', 'Cannot transmit serial bytes: no USB Serial port connected.', 'error');
+      return;
+    }
+    try {
+      await driver.sendReplText(cmd + lineEnding);
+      appendLog('serial', cmd, 'tx');
+    } catch (err) {
+      appendLog('system', `Serial TX error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  };
+
+  // === Video Snapshot & WebM Recording (Real MediaRecorder API) ===
+  const handleCaptureSnapshot = () => {
+    const canvas = mainCanvasRef.current;
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `openmv_h743_frame_${Date.now()}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      appendLog('system', 'Captured live USB video frame snapshot (.png).', 'info');
+    }, 'image/png');
+  };
+
+  const handleToggleRecording = () => {
+    if (isRecording) {
+      stopRecording();
+      return;
+    }
+    const canvas = mainCanvasRef.current;
+    if (!canvas || typeof canvas.captureStream !== 'function') {
+      appendLog('system', 'Canvas MediaRecorder capture is unsupported in this browser.', 'error');
+      return;
+    }
+
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recordedChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        if (recordedChunksRef.current.length > 0) {
+          const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `openmv_h743_capture_${Date.now()}.webm`;
+          a.click();
+          URL.revokeObjectURL(url);
+          appendLog('system', `Saved recorded USB video (${(blob.size / 1024).toFixed(1)} KB .webm).`, 'info');
+        }
+      };
+
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      appendLog('system', 'Started recording live OpenMV USB video stream (.webm).', 'info');
+    } catch (err) {
+      appendLog('system', `Video recording error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  };
+
+  // === Project Save / Import / Export ===
+  const handleSaveProject = () => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_PROJECT,
+        JSON.stringify({ pins, nodes, edges, softwareModules, savedAt: new Date().toISOString() })
+      );
+      appendLog('system', `Saved flow graph (${nodes.length} nodes, ${edges.length} links) & STM32H743 pinout locally.`, 'info');
+    } catch {
+      appendLog('system', 'Failed to persist project to localStorage.', 'error');
+    }
+  };
+
+  const handleExportJson = () => {
+    const payload = JSON.stringify({ board: 'WeAct_STM32H743VIT6', pins, nodes, edges, softwareModules }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'stm32h743_openmv_flow.omvflow.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed.nodes)) setNodes(parsed.nodes);
+      if (Array.isArray(parsed.edges)) setEdges(parsed.edges);
+      if (Array.isArray(parsed.pins)) setPins(parsed.pins);
+      setCustomCode(null);
+      appendLog('system', `Imported flow project from ${file.name}.`, 'info');
+    } catch (err) {
+      appendLog('system', `Invalid flow JSON file: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  };
+
+  const handleExportPython = () => {
+    const blob = new Blob([activeCode], { type: 'text/x-python' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'main.py';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // === Pinout & Flow Graph Mutations ===
+  const handleUpdatePin = (pinId: string, activeFunction: string, category: PinCategory) => {
+    setPins((prev) =>
+      prev.map((p) => (p.id === pinId ? { ...p, activeFunction, category, calloutVisible: true } : p))
+    );
+    appendLog('system', `Pin ${pinId} configured -> ${activeFunction}.`, 'info');
+  };
+
+  const handleAddNode = (template: NodeTemplate, x?: number, y?: number) => {
+    const id = `node_${template.type}_${Date.now().toString(36)}`;
+    const newNode: FlowNode = {
+      id,
+      type: template.type,
+      title: template.title,
+      subtitle: template.subtitle,
+      category: template.category,
+      theme: template.theme,
+      x: x ?? 120 + (nodes.length % 5) * 42,
+      y: y ?? 90 + (nodes.length % 4) * 48,
+      width: template.width,
+      inputs: template.inputs,
+      outputs: template.outputs,
+      params: { ...template.defaultParams },
+      hasPreview: template.hasPreview,
+      previewEnabled: true,
+      previewStage: template.previewStage,
+      boundPins: template.boundPins,
+      peripheralResource: template.peripheralResource,
+    };
+    setNodes((prev) => [...prev, newNode]);
+    setSelectedNodeId(id);
+  };
+
+  const handleMoveNode = useCallback((nodeId: string, x: number, y: number) => {
+    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)));
+  }, []);
+
+  const handleUpdateNodeParam = (nodeId: string, key: string, value: string | number | boolean) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === nodeId ? { ...n, params: { ...n.params, [key]: value } } : n))
+    );
+  };
+
+  const handleToggleSinglePreview = (nodeId: string) => {
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.id === nodeId ? { ...n, previewEnabled: n.previewEnabled === false ? true : false } : n
+      )
+    );
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    setEdges((prev) => prev.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId));
+  };
+
+  const handleAddEdge = (
+    sourceNodeId: string,
+    sourcePortId: string,
+    targetNodeId: string,
+    targetPortId: string
+  ) => {
+    setEdges((prev) => {
+      const exists = prev.some(
+        (e) =>
+          e.sourceNodeId === sourceNodeId &&
+          e.sourcePortId === sourcePortId &&
+          e.targetNodeId === targetNodeId &&
+          e.targetPortId === targetPortId
+      );
+      if (exists) return prev;
+      return [
+        ...prev,
+        {
+          id: `e_${Date.now().toString(36)}`,
+          sourceNodeId,
+          sourcePortId,
+          targetNodeId,
+          targetPortId,
+        },
+      ];
+    });
+  };
+
+  const handleDeleteEdge = (edgeId: string) => {
+    setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#FBF9F1] text-[#1F2328]">
+      {/* Exact Golden-Yellow OpenMV Studio Top Header */}
+      <StudioHeader
+        viewMode={viewMode}
+        onChangeViewMode={setViewMode}
+        scriptName="main.py"
+        onSaveProject={handleSaveProject}
+        onDeployMainPy={handleDeployMainPy}
+        isDeploying={isDeploying}
+        onExportJson={handleExportJson}
+        onImportJson={handleImportJson}
+        onExportPython={handleExportPython}
+        onResetWorkspace={() => {
+          setNodes(INITIAL_FLOW_NODES);
+          setEdges(INITIAL_FLOW_EDGES);
+          setPins(INITIAL_STM32H743_PINS);
+          setCustomCode(null);
+          appendLog('system', 'Workspace reset to default STM32H743 OpenMV topology.', 'info');
+        }}
+        onRunScript={handleRunScript}
+        onStopScript={handleStopScript}
+        onSysResetBoard={handleSysResetBoard}
+        isScriptRunning={deviceInfo.scriptRunning}
+        fbEnabled={fbEnabled}
+        onToggleFbEnabled={handleToggleFbEnabled}
+        connectionMode={connectionMode}
+        deviceInfo={deviceInfo}
+        onConnectOpenMV={handleConnectOpenMV}
+        onConnectRepl={handleConnectRepl}
+        onConnectUvc={() => handleConnectUvcCamera()}
+        onDisconnect={handleDisconnect}
+        showRightPanel={showRightPanel}
+        onShowRightPanel={() => setShowRightPanel(true)}
+        onToggleRightPanel={() => setShowRightPanel((v) => !v)}
+      />
+
+      {/* Main 3-Column IDE Workspace matching exact mockup geometry */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* LEFT PANEL: Device Preview & Pinout Configurator + Digital Twin */}
+        <PinoutPanel
+          pins={pins}
+          onUpdatePin={handleUpdatePin}
+          onResetPins={() => setPins(INITIAL_STM32H743_PINS)}
+          highlightedResource={highlightedResource}
+          onSelectResource={setHighlightedResource}
+          activeResources={activeResources}
+          softwareModules={softwareModules}
+          onAddSoftwareModule={(mod) =>
+            setSoftwareModules((prev) => (prev.includes(mod) ? prev : [...prev, mod]))
+          }
+          onRemoveSoftwareModule={(mod) =>
+            setSoftwareModules((prev) => prev.filter((m) => m !== mod))
+          }
+          connectionMode={connectionMode}
+          deviceInfo={deviceInfo}
+          boundPinsFromGraph={boundPinsFromGraph}
+          isHardwareConnected={connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl'}
+          isIoBusy={isIoBusy}
+          pinLiveValues={pinLiveValues}
+          onReadGpio={handleReadGpio}
+          onWriteGpio={handleWriteGpio}
+          onReadAdc={handleReadAdc}
+          onWritePwm={handleWritePwm}
+          onScanI2c={handleScanI2c}
+          onListSd={handleListSd}
+          onResetBoard={handleSysResetBoard}
+        />
+
+        {/* CENTER WORKSPACE: (Node Library + Flow Canvas / Code) stacked above Bottom Console */}
+        <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            {viewMode !== 'code' && <NodeLibrary onAddNode={handleAddNode} />}
+
+            {viewMode !== 'code' && (
+              <FlowCanvas
+                nodes={nodes}
+                edges={edges}
+                problems={compilation.problems}
+                isValid={compilation.isValid}
+                showNodePreviews={showNodePreviews}
+                onToggleNodePreviews={() => setShowNodePreviews((v) => !v)}
+                onSaveGraph={handleSaveProject}
+                onMoveNode={handleMoveNode}
+                onUpdateNodeParam={handleUpdateNodeParam}
+                onToggleSinglePreview={handleToggleSinglePreview}
+                onDeleteNode={handleDeleteNode}
+                onAddEdge={handleAddEdge}
+                onDeleteEdge={handleDeleteEdge}
+                onDropNewNode={handleAddNode}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={setSelectedNodeId}
+                onInspectNodeCode={(nodeId) => {
+                  setSelectedNodeId(nodeId);
+                  setViewMode('split');
+                }}
+                liveFrameCanvas={rawFrameCanvasRef.current}
+                frameVersion={frameVersion}
+                connectionMode={connectionMode}
+              />
+            )}
+
+            {(viewMode === 'split' || viewMode === 'code') && (
+              <CodeEditorPanel
+                code={activeCode}
+                isCustomCode={customCode !== null}
+                onChangeCode={(next) => setCustomCode(next)}
+                onResetToCompiled={() => setCustomCode(null)}
+                onDeployMainPy={handleDeployMainPy}
+                isDeploying={isDeploying}
+                connectionMode={connectionMode}
+                selectedNodeId={selectedNodeId}
+                nodeLineRanges={compilation.nodeLineRanges}
+              />
+            )}
+          </div>
+
+          {/* BOTTOM CONSOLE: System Log | Serial Monitor | Problems */}
+          <ConsolePanel
+            logs={logs}
+            problems={compilation.problems}
+            baudRate={baudRate}
+            onChangeBaudRate={setBaudRate}
+            onClearLogs={() => setLogs([])}
+            onSendSerialCommand={handleSendSerialCommand}
+            onSelectProblemNode={(nodeId) => {
+              if (nodeId) setSelectedNodeId(nodeId);
+            }}
+            isConnected={connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl'}
+          />
+        </main>
+
+        {/* RIGHT PANEL: USB Debug - Video Stream + Real Histogram */}
+        {showRightPanel && (
+          <VideoStreamPanel
+            connectionMode={connectionMode}
+            isStreamPaused={isStreamPaused}
+            onTogglePause={() => setIsStreamPaused((p) => !p)}
+            isRecording={isRecording}
+            recordingSeconds={recordingSeconds}
+            onToggleRecording={handleToggleRecording}
+            onCaptureSnapshot={handleCaptureSnapshot}
+            frameStats={frameStats}
+            histogram={histogram}
+            thresholdGain={thresholdGain}
+            onChangeThresholdGain={handleChangeThresholdGain}
+            showColorTracking={showColorTracking}
+            onToggleColorTracking={() => setShowColorTracking((v) => !v)}
+            showGridOverlay={showGridOverlay}
+            onToggleGridOverlay={() => setShowGridOverlay((v) => !v)}
+            showFpsOverlay={showFpsOverlay}
+            onToggleFpsOverlay={() => setShowFpsOverlay((v) => !v)}
+            latestReplLine={latestReplLine}
+            mainCanvasRef={mainCanvasRef}
+            onConnectOpenMV={handleConnectOpenMV}
+            onConnectUvcCamera={handleConnectUvcCamera}
+            onDisconnect={handleDisconnect}
+            uvcDevices={uvcDevices}
+            onRefreshUvcDevices={handleRefreshUvcDevices}
+            onClosePanel={() => setShowRightPanel(false)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

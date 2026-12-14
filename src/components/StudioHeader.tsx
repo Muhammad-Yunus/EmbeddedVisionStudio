@@ -1,0 +1,618 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  FileText,
+  Share2,
+  Columns2,
+  Code2,
+  Save,
+  Play,
+  Square,
+  Plug,
+  Cpu,
+  Minus,
+  Square as SquareIcon,
+  X,
+  PanelRightOpen,
+  Usb,
+  Terminal,
+  Video,
+  Unplug,
+  Download,
+  Upload,
+  RotateCcw,
+  Rocket,
+} from 'lucide-react';
+import { ConnectionMode, DeviceInfo } from '../types/studio';
+
+export type WorkspaceViewMode = 'graph' | 'split' | 'code';
+
+interface StudioHeaderProps {
+  viewMode: WorkspaceViewMode;
+  onChangeViewMode: (mode: WorkspaceViewMode) => void;
+  scriptName: string;
+  onSaveProject: () => void;
+  onDeployMainPy: (rebootAfterDeploy: boolean) => void;
+  isDeploying: boolean;
+  onExportJson: () => void;
+  onImportJson: (file: File) => void;
+  onExportPython: () => void;
+  onResetWorkspace: () => void;
+  onRunScript: () => void;
+  onStopScript: () => void;
+  onSysResetBoard: () => void;
+  isScriptRunning: boolean;
+  fbEnabled: boolean;
+  onToggleFbEnabled: (enabled: boolean) => void;
+  connectionMode: ConnectionMode;
+  deviceInfo: DeviceInfo;
+  onConnectOpenMV: () => void;
+  onConnectRepl: () => void;
+  onConnectUvc: () => void;
+  onDisconnect: () => void;
+  showRightPanel: boolean;
+  onShowRightPanel: () => void;
+  onToggleRightPanel: () => void;
+}
+
+export const StudioHeader: React.FC<StudioHeaderProps> = ({
+  viewMode,
+  onChangeViewMode,
+  scriptName,
+  onSaveProject,
+  onDeployMainPy,
+  isDeploying,
+  onExportJson,
+  onImportJson,
+  onExportPython,
+  onResetWorkspace,
+  onRunScript,
+  onStopScript,
+  onSysResetBoard,
+  isScriptRunning,
+  fbEnabled,
+  onToggleFbEnabled,
+  connectionMode,
+  deviceInfo,
+  onConnectOpenMV,
+  onConnectRepl,
+  onConnectUvc,
+  onDisconnect,
+  showRightPanel,
+  onShowRightPanel,
+  onToggleRightPanel,
+}) => {
+  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const isConnected = connectionMode !== 'disconnected';
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  return (
+    <header
+      ref={headerRef}
+      className="w-full shrink-0 bg-[#F3CC38] border-b border-[#DFB520] select-none z-40"
+    >
+      {/* Hidden JSON import input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,.omvflow.json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onImportJson(file);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top Desktop Title Strip matching mockup exactly */}
+      <div className="h-[26px] px-3.5 flex items-center justify-between text-[#232014]">
+        <div className="flex items-center gap-2">
+          <Cpu className="w-3.5 h-3.5 text-[#302A12]" />
+          <span className="text-[11.5px] font-medium tracking-[-0.01em] whitespace-nowrap">
+            WeAct OpenMV Studio v1.2.0
+          </span>
+        </div>
+
+        <div className="flex items-center gap-4 text-[#2C2716]">
+          {!showRightPanel && (
+            <button
+              type="button"
+              onClick={onShowRightPanel}
+              title="Show USB Debug Video Stream Panel"
+              className="px-1.5 py-0.5 rounded hover:bg-black/10 text-[10.5px] font-medium inline-flex items-center gap-1"
+            >
+              <PanelRightOpen className="w-3 h-3" />
+              <span>Video Stream</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleRightPanel}
+            title="Toggle Video Stream Sidebar"
+            className="p-0.5 rounded hover:bg-black/10 transition-colors"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title="Toggle Fullscreen"
+            className="p-0.5 rounded hover:bg-black/10 transition-colors"
+          >
+            <SquareIcon className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={isConnected ? onDisconnect : onToggleRightPanel}
+            title={isConnected ? 'Disconnect USB Device' : 'Hide Video Stream Panel'}
+            className="p-0.5 rounded hover:bg-black/10 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Toolbar Row matching exact spacing & proportions of mockup */}
+      <div className="h-[48px] px-3.5 flex items-center justify-between gap-4 relative">
+        {/* Left: IDE Menu Bar */}
+        <nav className="flex items-center gap-1.5 text-[13px] font-medium text-[#1D1B14]">
+          <div className="p-1 text-[#2E2916] mr-1">
+            <FileText className="w-4 h-4 stroke-[1.75]" />
+          </div>
+
+          {/* File Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'file' ? null : 'file')}
+              className={`px-2 py-1 rounded hover:bg-black/10 transition-colors whitespace-nowrap ${
+                openMenu === 'file' ? 'bg-black/10' : ''
+              }`}
+            >
+              File
+            </button>
+            {openMenu === 'file' && (
+              <div className="absolute left-0 top-full mt-1 w-52 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveProject();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Save className="w-3.5 h-3.5 text-[#5F6672]" />
+                  <span>Save Project Locally</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeployMainPy(true);
+                    setOpenMenu(null);
+                  }}
+                  disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] disabled:opacity-45 flex items-center gap-2 font-medium text-[#1F2328]"
+                >
+                  <Rocket className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>Deploy main.py to Flash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPython();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#5F6672]" />
+                  <span>Export MicroPython (main.py)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportJson();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#5F6672]" />
+                  <span>Export Flow Graph (.json)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fileInputRef.current?.click();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#5F6672]" />
+                  <span>Import Flow Graph (.json)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Edit Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'edit' ? null : 'edit')}
+              className={`px-2 py-1 rounded hover:bg-black/10 transition-colors whitespace-nowrap ${
+                openMenu === 'edit' ? 'bg-black/10' : ''
+              }`}
+            >
+              Edit
+            </button>
+            {openMenu === 'edit' && (
+              <div className="absolute left-0 top-full mt-1 w-48 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetWorkspace();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2 text-[#B91C1C]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Default Flow Graph</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Board Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'board' ? null : 'board')}
+              className={`px-2 py-1 rounded hover:bg-black/10 transition-colors whitespace-nowrap ${
+                openMenu === 'board' ? 'bg-black/10' : ''
+              }`}
+            >
+              Board
+            </button>
+            {openMenu === 'board' && (
+              <div className="absolute left-0 top-full mt-1 w-60 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1.5 px-3 text-[11.5px] z-50 space-y-1.5">
+                <div className="font-semibold text-[#1F2328]">WeAct Studio STM32H743VIT6</div>
+                <div className="text-[#5F6672] font-mono text-[10.5px]">
+                  MCU: ARM Cortex-M7 @ 480 MHz
+                  <br />
+                  Flash: 2048 KB · SRAM: 1024 KB
+                  <br />
+                  DVP Camera: 24-pin DCMI
+                  <br />
+                  Display: 0.96&quot; ST7789 SPI
+                </div>
+                <div className="pt-1 border-t border-[#ECE7DC] space-y-1">
+                  <button
+                    type="button"
+                    disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                    onClick={() => {
+                      onDeployMainPy(false);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full py-1 px-2 rounded bg-[#FEF6D0] hover:bg-[#FDEBA0] disabled:opacity-45 text-left font-semibold text-[#1F2328]"
+                  >
+                    Deploy main.py &amp; Run Live
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                    onClick={() => {
+                      onDeployMainPy(true);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full py-1 px-2 rounded bg-[#FBF9F1] hover:bg-[#FEF6CE] disabled:opacity-45 text-left font-medium text-[#1F2328]"
+                  >
+                    Deploy main.py &amp; Reboot Standalone
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isConnected}
+                    onClick={() => {
+                      onSysResetBoard();
+                      setOpenMenu(null);
+                    }}
+                    className="w-full py-1 px-2 rounded bg-[#FBF9F1] hover:bg-[#FEF6CE] disabled:opacity-45 text-left font-medium text-[#1F2328]"
+                  >
+                    Soft Reset STM32H743 (USBDBG)
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Tools Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'tools' ? null : 'tools')}
+              className={`px-2 py-1 rounded hover:bg-black/10 transition-colors whitespace-nowrap ${
+                openMenu === 'tools' ? 'bg-black/10' : ''
+              }`}
+            >
+              Tools
+            </button>
+            {openMenu === 'tools' && (
+              <div className="absolute left-0 top-full mt-1 w-56 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectOpenMV();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Usb className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>OpenMV USB VCP Debugger</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectRepl();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Terminal className="w-3.5 h-3.5 text-[#374151]" />
+                  <span>MicroPython Raw REPL Serial</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectUvc();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
+                >
+                  <Video className="w-3.5 h-3.5 text-[#0284C7]" />
+                  <span>USB UVC Video Capture</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Help Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'help' ? null : 'help')}
+              className={`px-2 py-1 rounded hover:bg-black/10 transition-colors whitespace-nowrap ${
+                openMenu === 'help' ? 'bg-black/10' : ''
+              }`}
+            >
+              Help
+            </button>
+            {openMenu === 'help' && (
+              <div className="absolute left-0 top-full mt-1 w-72 bg-white border border-[#DCD6C8] rounded-lg shadow-lg p-3 text-[11.5px] z-50 space-y-1.5 text-[#374151]">
+                <div className="font-semibold text-[#1F2328]">OpenMV USB Connection Guide</div>
+                <p className="leading-relaxed">
+                  1. Flash OpenMV firmware for WeAct STM32H743 onto your board and connect via USB Type-C.
+                </p>
+                <p className="leading-relaxed">
+                  2. Click <strong>Connect</strong> → <strong>OpenMV USB VCP</strong> (Chrome/Edge Web Serial) to receive real camera video frames, execute compiled scripts, and read stdout.
+                </p>
+                <p className="leading-relaxed">
+                  3. Or choose <strong>USB UVC Video</strong> for standard UVC USB camera capture.
+                </p>
+              </div>
+            )}
+          </div>
+        </nav>
+
+        {/* Center: Exact Segmented Pill Switcher (Node Graph | Split | Code) */}
+        <div className="flex items-center p-[3px] rounded-full bg-[#FEF6D0] border border-[#E2C24D]">
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('graph')}
+            className={`px-4 py-1.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              viewMode === 'graph'
+                ? 'bg-[#2B2B2E] text-white shadow-xs'
+                : 'text-[#2B281E] hover:bg-[#F5E7AE]'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Node Graph</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('split')}
+            className={`px-4 py-1.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              viewMode === 'split'
+                ? 'bg-[#2B2B2E] text-white shadow-xs'
+                : 'text-[#2B281E] hover:bg-[#F5E7AE]'
+            }`}
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+            <span>Split</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('code')}
+            className={`px-4 py-1.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              viewMode === 'code'
+                ? 'bg-[#2B2B2E] text-white shadow-xs'
+                : 'text-[#2B281E] hover:bg-[#F5E7AE]'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span>Code</span>
+          </button>
+        </div>
+
+        {/* Right: Script label, Save, Run/Stop, Framebuffer Checkbox, Connect */}
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="text-[13px] font-medium text-[#1F2328] whitespace-nowrap">
+            {scriptName}
+          </span>
+
+          <button
+            type="button"
+            onClick={onSaveProject}
+            className="h-[32px] px-3 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Save className="w-3.5 h-3.5 text-[#3B3522]" />
+            <span>Save</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDeployMainPy(false)}
+            disabled={isDeploying}
+            title="Deploy compiled 1:1 main.py directly into STM32H743 onboard flash"
+            className="h-[32px] px-3 rounded-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Rocket className="w-3.5 h-3.5 text-[#F3CC38]" />
+            <span>{isDeploying ? 'Deploying...' : 'Deploy'}</span>
+          </button>
+
+          {isScriptRunning ? (
+            <button
+              type="button"
+              onClick={onStopScript}
+              className="h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onRunScript}
+              title="Run generated MicroPython script on connected STM32H743"
+              className="h-[32px] px-2 rounded-lg hover:bg-black/10 text-[#1F2328] text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5 stroke-[1.8]" />
+              <span>Run</span>
+            </button>
+          )}
+
+          {/* Crisp white rounded square checkbox matching mockup */}
+          <input
+            type="checkbox"
+            checked={fbEnabled}
+            onChange={(e) => onToggleFbEnabled(e.target.checked)}
+            title="Enable Live USB Framebuffer Streaming (USBDBG_FB_ENABLE)"
+            className="w-[15px] h-[15px] rounded-[3px] border border-[#C6A739] bg-white accent-[#2B2B2E] cursor-pointer"
+          />
+
+          {/* Connect Hardware Button + Dropdown matching exact 2-line mockup lockup */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'connect' ? null : 'connect')}
+              className="pl-1.5 pr-2 py-1 rounded-lg hover:bg-black/10 transition-colors flex items-center gap-2 text-left"
+            >
+              <Plug
+                className={`w-4 h-4 shrink-0 ${
+                  isConnected ? 'text-[#15803D]' : 'text-[#2B2614]'
+                }`}
+              />
+              <div className="leading-tight">
+                <div className="text-[12.5px] font-semibold text-[#1F2328] whitespace-nowrap">
+                  {isConnected ? 'Connected' : 'Connect'}
+                </div>
+                <div className="text-[10.5px] text-[#3F3717] whitespace-nowrap">
+                  {isConnected ? deviceInfo.portLabel : 'USB — STM32H7'}
+                </div>
+              </div>
+            </button>
+
+            {openMenu === 'connect' && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[12px] z-50">
+                <div className="px-3 py-1 text-[10px] font-semibold text-[#6B7280] tracking-wider uppercase">
+                  Hardware USB Interface
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectOpenMV();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#FBF9F1] flex items-start gap-2.5"
+                >
+                  <Usb className="w-4 h-4 text-[#C99616] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-[#1F2328]">OpenMV USB VCP (Web Serial)</div>
+                    <div className="text-[10.5px] text-[#6B7280]">
+                      Live framebuffer video, script execution &amp; stdout
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectRepl();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#FBF9F1] flex items-start gap-2.5"
+                >
+                  <Terminal className="w-4 h-4 text-[#374151] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-[#1F2328]">MicroPython REPL Serial</div>
+                    <div className="text-[10.5px] text-[#6B7280]">
+                      Standard UART/VCP serial console &amp; paste-mode run
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onConnectUvc();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#FBF9F1] flex items-start gap-2.5"
+                >
+                  <Video className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-[#1F2328]">USB UVC Video Stream</div>
+                    <div className="text-[10.5px] text-[#6B7280]">
+                      Capture live video from USB UVC camera device
+                    </div>
+                  </div>
+                </button>
+                {isConnected && (
+                  <div className="mt-1 pt-1 border-t border-[#ECE7DC]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDisconnect();
+                        setOpenMenu(null);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-[#FEF2F2] text-[#B91C1C] font-medium flex items-center gap-2"
+                    >
+                      <Unplug className="w-3.5 h-3.5" />
+                      <span>Disconnect Active Device</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+};
