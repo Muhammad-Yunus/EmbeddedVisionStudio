@@ -22,6 +22,8 @@ import {
   RotateCcw,
   Rocket,
   BrainCircuit,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
 
@@ -53,6 +55,9 @@ interface StudioHeaderProps {
   showRightPanel: boolean;
   onShowRightPanel: () => void;
   onToggleRightPanel: () => void;
+  showAiPanel: boolean;
+  onToggleAiPanel: () => void;
+  onOpenPresets: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = ({
@@ -81,6 +86,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   showRightPanel,
   onShowRightPanel,
   onToggleRightPanel,
+  showAiPanel,
+  onToggleAiPanel,
+  onOpenPresets,
 }) => {
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,6 +201,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             </button>
             {openMenu === 'file' && (
               <div className="absolute left-0 top-full mt-1 w-52 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenPresets();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-semibold text-[#1F2328]"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>Load Preset Project (20)</span>
+                </button>
+                <div className="my-1 border-t border-[#ECE7DC]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -401,6 +421,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   <BrainCircuit className="w-3.5 h-3.5 text-[#7C3AED]" />
                   <span>Train TFLite Model (STM32H7)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleAiPanel();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-semibold text-[#1F2328]"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>{showAiPanel ? 'Hide AI Pipeline Assistant' : 'Open AI Pipeline Assistant'}</span>
+                </button>
               </div>
             )}
           </div>
@@ -496,11 +527,35 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
           <button
             type="button"
+            onClick={onOpenPresets}
+            title="Browse 20 OpenMV v4.4.1 Preset Projects (56/56 Blocks)"
+            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#9A6F00]" />
+            <span>Presets</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onSaveProject}
-            className="h-[32px] px-3 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5 text-[#3B3522]" />
             <span>Save</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleAiPanel}
+            title="Toggle AI Pipeline & Hardware Assistant (OpenMV Knowledge Graph + Serial/Flash)"
+            className={`h-[32px] px-3 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              showAiPanel
+                ? 'bg-[#2B2B2E] border-[#1F1F22] text-[#F3CC38] shadow-xs'
+                : 'bg-[#FFF9DB] hover:bg-white border-[#D4B648] text-[#1F2328]'
+            }`}
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${showAiPanel ? 'text-[#F3CC38]' : 'text-[#9A6F00]'}`} />
+            <span>AI Assistant</span>
           </button>
 
           <button

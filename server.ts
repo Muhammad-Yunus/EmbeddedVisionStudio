@@ -1,0 +1,660 @@
+import 'dotenv/config';
+import express, { Request, Response } from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
+import { NODE_LIBRARY_CATALOG } from './src/data/nodeCatalog';
+import {
+  AiEdgeSpec,
+  AiNodeSpec,
+  AiStudioAction,
+  INTERCONNECTION_KNOWLEDGE_GRAPH,
+  serializeBlockCatalogForPrompt,
+  StudioLiveContext,
+  WEACT_STM32H743_HARDWARE_SPEC,
+} from './src/ai/studioKnowledge';
+import type { PinCategory } from './src/types/studio';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const AI_MODEL = 'gemini-4-hydrogen';
+const BLOCK_CATALOG_PROMPT = serializeBlockCatalogForPrompt();
+const TEMPLATE_MAP = new Map(NODE_LIBRARY_CATALOG.map((t) => [t.type, t]));
+
+const VALID_PIN_CATEGORIES = new Set<PinCategory>([
+  'gpio',
+  'comm',
+  'analog',
+  'system',
+  'power',
+  'ground',
+  'unassigned',
+]);
+
+// ============================================================================
+// Structured Response Schema for Gemini 4 Hydrogen
+// ============================================================================
+
+const PARAM_KV_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    key: { type: Type.STRING, description: 'Exact parameter key from the block defaultParams' },
+    value: {
+      type: Type.STRING,
+      description: 'Parameter value encoded as string (booleans as "true"/"false", numbers as numeric strings)',
+    },
+  },
+  required: ['key', 'value'],
+};
+
+const AI_NODE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    id: { type: Type.STRING, description: 'Unique snake_case node identifier e.g. node_cam, node_fomo, node_tracker' },
+    nodeType: { type: Type.STRING, description: 'Exact block type from the 56-block OpenMV v4.4.1 catalog' },
+    title: { type: Type.STRING, description: 'Optional display title for the node card' },
+    params: {
+      type: Type.ARRAY,
+      items: PARAM_KV_SCHEMA,
+      description: 'Optional parameter overrides as key-value pairs',
+    },
+  },
+  required: ['id', 'nodeType'],
+};
+
+const AI_EDGE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    sourceNodeId: { type: Type.STRING },
+    sourcePortId: { type: Type.STRING, description: 'Exact output port id from the source block' },
+    targetNodeId: { type: Type.STRING },
+    targetPortId: { type: Type.STRING, description: 'Exact input port id from the target block' },
+  },
+  required: ['sourceNodeId', 'sourcePortId', 'targetNodeId', 'targetPortId'],
+};
+
+const AI_ACTION_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    type: {
+      type: Type.STRING,
+      enum: [
+        'replace_flow_graph',
+        'add_nodes_and_edges',
+        'update_node_params',
+        'remove_nodes',
+        'update_pin_config',
+        'send_serial',
+        'read_serial_snapshot',
+        'flash_deploy_main_py',
+        'run_script',
+        'stop_script',
+        'reset_board',
+        'hardware_peripheral_io',
+      ],
+    },
+    title: { type: Type.STRING, description: 'Short human-readable action title shown on the action card' },
+    flowGraph: {
+      type: Type.OBJECT,
+      description: 'Required when type is replace_flow_graph or add_nodes_and_edges',
+      properties: {
+        summary: { type: Type.STRING },
+        nodes: { type: Type.ARRAY, items: AI_NODE_SCHEMA },
+        edges: { type: Type.ARRAY, items: AI_EDGE_SCHEMA },
+      },
+      required: ['nodes', 'edges'],
+    },
+    nodeParams: {
+      type: Type.OBJECT,
+      description: 'Required when type is update_node_params',
+      properties: {
+        nodeId: { type: Type.STRING },
+        params: { type: Type.ARRAY, items: PARAM_KV_SCHEMA },
+      },
+      required: ['nodeId', 'params'],
+    },
+    removeNodeIds: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Required when type is remove_nodes',
+    },
+    pinConfig: {
+      type: Type.OBJECT,
+      description: 'Required when type is update_pin_config',
+      properties: {
+        pinId: { type: Type.STRING },
+        activeFunction: { type: Type.STRING },
+        category: {
+          type: Type.STRING,
+          enum: ['gpio', 'comm', 'analog', 'system', 'power', 'ground', 'unassigned'],
+        },
+      },
+      required: ['pinId', 'activeFunction', 'category'],
+    },
+    serialCmd: {
+      type: Type.OBJECT,
+      description: 'Required when type is send_serial or read_serial_snapshot',
+      properties: {
+        command: { type: Type.STRING },
+        lineEnding: { type: Type.STRING, enum: ['CRLF', 'LF', 'CR', 'NONE'] },
+        maxLines: { type: Type.INTEGER },
+      },
+    },
+    flashConfig: {
+      type: Type.OBJECT,
+      description: 'Required when type is flash_deploy_main_py',
+      properties: {
+        rebootAfterDeploy: { type: Type.BOOLEAN },
+      },
+      required: ['rebootAfterDeploy'],
+    },
+    peripheralIo: {
+      type: Type.OBJECT,
+      description: 'Required when type is hardware_peripheral_io',
+      properties: {
+        operation: {
+          type: Type.STRING,
+          enum: ['read_gpio', 'write_gpio', 'read_adc', 'write_pwm', 'scan_i2c', 'list_sd'],
+        },
+        pin: { type: Type.STRING },
+        value: { type: Type.INTEGER },
+        timer: { type: Type.INTEGER },
+        channel: { type: Type.INTEGER },
+        freqHz: { type: Type.INTEGER },
+        dutyPct: { type: Type.INTEGER },
+        bus: { type: Type.INTEGER },
+        path: { type: Type.STRING },
+      },
+      required: ['operation'],
+    },
+  },
+  required: ['type', 'title'],
+};
+
+const ASSISTANT_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    reply: {
+      type: Type.STRING,
+      description:
+        'Clear, accurate engineering response in the user language (Indonesian or English). Explain architecture, pin usage, OpenMV 4.4.1 APIs, or serial diagnostics concisely.',
+    },
+    actions: {
+      type: Type.ARRAY,
+      items: AI_ACTION_SCHEMA,
+      description:
+        'Executable studio/hardware actions. MUST be populated whenever the user asks to design/build/modify a pipeline, configure pins, flash/run/reset hardware, or send/read serial & peripherals.',
+    },
+  },
+  required: ['reply', 'actions'],
+};
+
+// ============================================================================
+// Parameter Coercion & Action Sanitization
+// ============================================================================
+
+function coerceParamList(
+  kvList: unknown,
+  nodeType?: string
+): Record<string, string | number | boolean> {
+  const result: Record<string, string | number | boolean> = {};
+  if (!Array.isArray(kvList)) return result;
+
+  const tpl = nodeType ? TEMPLATE_MAP.get(nodeType) : undefined;
+  for (const item of kvList) {
+    if (!item || typeof item !== 'object') continue;
+    const key = String((item as { key?: unknown }).key ?? '').trim();
+    const rawVal = String((item as { value?: unknown }).value ?? '');
+    if (!key) continue;
+
+    const defaultVal = tpl?.defaultParams[key];
+    if (typeof defaultVal === 'boolean') {
+      result[key] = rawVal.toLowerCase() === 'true' || rawVal === '1';
+    } else if (typeof defaultVal === 'number') {
+      const parsed = Number(rawVal);
+      result[key] = Number.isFinite(parsed) ? parsed : defaultVal;
+    } else if (rawVal === 'true' || rawVal === 'false') {
+      result[key] = rawVal === 'true';
+    } else if (
+      rawVal !== '' &&
+      !Number.isNaN(Number(rawVal)) &&
+      /^-?\d+(\.\d+)?$/.test(rawVal) &&
+      typeof defaultVal !== 'string'
+    ) {
+      result[key] = Number(rawVal);
+    } else {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function sanitizeNodeSpecs(rawNodes: unknown): AiNodeSpec[] {
+  if (!Array.isArray(rawNodes)) return [];
+  const out: AiNodeSpec[] = [];
+  for (const n of rawNodes) {
+    if (!n || typeof n !== 'object') continue;
+    const obj = n as Record<string, unknown>;
+    const id = String(obj.id ?? '').trim();
+    const nodeType = String(obj.nodeType ?? obj.type ?? '').trim();
+    if (!id || !nodeType || !TEMPLATE_MAP.has(nodeType)) continue;
+    out.push({
+      id,
+      nodeType,
+      title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined,
+      params: coerceParamList(obj.params, nodeType),
+    });
+  }
+  return out;
+}
+
+function sanitizeEdgeSpecs(rawEdges: unknown): AiEdgeSpec[] {
+  if (!Array.isArray(rawEdges)) return [];
+  const out: AiEdgeSpec[] = [];
+  for (const e of rawEdges) {
+    if (!e || typeof e !== 'object') continue;
+    const obj = e as Record<string, unknown>;
+    const sourceNodeId = String(obj.sourceNodeId ?? '').trim();
+    const sourcePortId = String(obj.sourcePortId ?? '').trim();
+    const targetNodeId = String(obj.targetNodeId ?? '').trim();
+    const targetPortId = String(obj.targetPortId ?? '').trim();
+    if (!sourceNodeId || !sourcePortId || !targetNodeId || !targetPortId) continue;
+    out.push({ sourceNodeId, sourcePortId, targetNodeId, targetPortId });
+  }
+  return out;
+}
+
+function sanitizeAiActions(rawActions: unknown): AiStudioAction[] {
+  if (!Array.isArray(rawActions)) return [];
+  const actions: AiStudioAction[] = [];
+
+  for (const item of rawActions.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Record<string, unknown>;
+    const type = String(a.type ?? '');
+    const title = String(a.title ?? type).slice(0, 140);
+
+    switch (type) {
+      case 'replace_flow_graph': {
+        const fg = (a.flowGraph && typeof a.flowGraph === 'object' ? a.flowGraph : a) as Record<
+          string,
+          unknown
+        >;
+        const nodes = sanitizeNodeSpecs(fg.nodes);
+        const edges = sanitizeEdgeSpecs(fg.edges);
+        if (nodes.length > 0) {
+          actions.push({
+            type: 'replace_flow_graph',
+            title,
+            summary: String(
+              fg.summary ?? `Build ${nodes.length} OpenMV nodes & ${edges.length} links`
+            ).slice(0, 240),
+            nodes,
+            edges,
+          });
+        }
+        break;
+      }
+      case 'add_nodes_and_edges': {
+        const fg = (a.flowGraph && typeof a.flowGraph === 'object' ? a.flowGraph : a) as Record<
+          string,
+          unknown
+        >;
+        const nodes = sanitizeNodeSpecs(fg.nodes);
+        const edges = sanitizeEdgeSpecs(fg.edges);
+        if (nodes.length > 0 || edges.length > 0) {
+          actions.push({
+            type: 'add_nodes_and_edges',
+            title,
+            summary: String(
+              fg.summary ?? `Add ${nodes.length} nodes & ${edges.length} links`
+            ).slice(0, 240),
+            nodes,
+            edges,
+          });
+        }
+        break;
+      }
+      case 'update_node_params': {
+        const np = (a.nodeParams && typeof a.nodeParams === 'object' ? a.nodeParams : a) as Record<
+          string,
+          unknown
+        >;
+        const nodeId = String(np.nodeId ?? '').trim();
+        const params = coerceParamList(np.params);
+        if (nodeId && Object.keys(params).length > 0) {
+          actions.push({ type: 'update_node_params', title, nodeId, params });
+        }
+        break;
+      }
+      case 'remove_nodes': {
+        const rawIds = Array.isArray(a.removeNodeIds) ? a.removeNodeIds : a.nodeIds;
+        const nodeIds = Array.isArray(rawIds)
+          ? rawIds.map((x) => String(x).trim()).filter(Boolean)
+          : [];
+        if (nodeIds.length > 0) {
+          actions.push({ type: 'remove_nodes', title, nodeIds });
+        }
+        break;
+      }
+      case 'update_pin_config': {
+        const pc = (a.pinConfig && typeof a.pinConfig === 'object' ? a.pinConfig : a) as Record<
+          string,
+          unknown
+        >;
+        const pinId = String(pc.pinId ?? '').trim().toUpperCase();
+        const activeFunction = String(pc.activeFunction ?? '').trim();
+        const category = String(pc.category ?? 'gpio') as PinCategory;
+        if (pinId && activeFunction && VALID_PIN_CATEGORIES.has(category)) {
+          actions.push({ type: 'update_pin_config', title, pinId, activeFunction, category });
+        }
+        break;
+      }
+      case 'send_serial': {
+        const sc = (a.serialCmd && typeof a.serialCmd === 'object' ? a.serialCmd : a) as Record<
+          string,
+          unknown
+        >;
+        const command = String(sc.command ?? '').slice(0, 1000);
+        const rawEnd = String(sc.lineEnding ?? 'CRLF').toUpperCase();
+        const lineEnding: '\r\n' | '\n' | '\r' | '' =
+          rawEnd === 'LF' || rawEnd === '\n'
+            ? '\n'
+            : rawEnd === 'CR' || rawEnd === '\r'
+              ? '\r'
+              : rawEnd === 'NONE'
+                ? ''
+                : '\r\n';
+        if (command.trim()) {
+          actions.push({ type: 'send_serial', title, command, lineEnding });
+        }
+        break;
+      }
+      case 'read_serial_snapshot': {
+        const sc = (a.serialCmd && typeof a.serialCmd === 'object' ? a.serialCmd : a) as Record<
+          string,
+          unknown
+        >;
+        const maxLines = Math.max(5, Math.min(80, Number(sc.maxLines) || 30));
+        actions.push({ type: 'read_serial_snapshot', title, maxLines });
+        break;
+      }
+      case 'flash_deploy_main_py': {
+        const fc = (a.flashConfig && typeof a.flashConfig === 'object'
+          ? a.flashConfig
+          : a) as Record<string, unknown>;
+        actions.push({
+          type: 'flash_deploy_main_py',
+          title,
+          rebootAfterDeploy: Boolean(fc.rebootAfterDeploy),
+        });
+        break;
+      }
+      case 'run_script':
+        actions.push({ type: 'run_script', title });
+        break;
+      case 'stop_script':
+        actions.push({ type: 'stop_script', title });
+        break;
+      case 'reset_board':
+        actions.push({ type: 'reset_board', title });
+        break;
+      case 'hardware_peripheral_io': {
+        const io = (a.peripheralIo && typeof a.peripheralIo === 'object'
+          ? a.peripheralIo
+          : a) as Record<string, unknown>;
+        const op = String(io.operation ?? '');
+        if (
+          op === 'read_gpio' ||
+          op === 'write_gpio' ||
+          op === 'read_adc' ||
+          op === 'write_pwm' ||
+          op === 'scan_i2c' ||
+          op === 'list_sd'
+        ) {
+          actions.push({
+            type: 'hardware_peripheral_io',
+            title,
+            operation: op,
+            pin: typeof io.pin === 'string' ? io.pin.trim().toUpperCase() : undefined,
+            value: io.value === 1 ? 1 : io.value === 0 ? 0 : undefined,
+            timer: typeof io.timer === 'number' ? io.timer : undefined,
+            channel: typeof io.channel === 'number' ? io.channel : undefined,
+            freqHz: typeof io.freqHz === 'number' ? io.freqHz : undefined,
+            dutyPct: typeof io.dutyPct === 'number' ? io.dutyPct : undefined,
+            bus: typeof io.bus === 'number' ? io.bus : undefined,
+            path: typeof io.path === 'string' ? io.path.trim() : undefined,
+          });
+        }
+        break;
+      }
+    }
+  }
+  return actions;
+}
+
+// ============================================================================
+// System Instruction Builder with Full Live Studio Telemetry
+// ============================================================================
+
+function buildSystemInstruction(ctx: StudioLiveContext | undefined): string {
+  const liveSnapshot = ctx
+    ? `
+LIVE STUDIO & HARDWARE STATE (REAL-TIME SNAPSHOT):
+- Active Workspace View: ${ctx.viewMode}
+- USB Connection Mode: ${ctx.connectionMode} (Baud: ${ctx.baudRate})
+- Connected Hardware Info: port="${ctx.deviceInfo.portLabel}", arch="${ctx.deviceInfo.architecture}", firmware="${ctx.deviceInfo.firmwareVersion}", sensor="${ctx.deviceInfo.sensorName}", scriptRunning=${ctx.deviceInfo.scriptRunning}
+- Live Framebuffer Stream: ${ctx.frameStats.width}x${ctx.frameStats.height} ${ctx.frameStats.pixelFormat} @ ${ctx.frameStats.fps} FPS (${ctx.frameStats.frameCount} frames)
+- Latest REPL / Serial Line: ${ctx.latestReplLine}
+- Current Flow Graph (${ctx.nodes.length} nodes, ${ctx.edges.length} edges, valid=${ctx.isGraphValid}):
+  Nodes: ${JSON.stringify(ctx.nodes)}
+  Edges: ${JSON.stringify(ctx.edges)}
+- Compiler Problems (${ctx.problems.length}): ${JSON.stringify(ctx.problems)}
+- Active STM32H743 Pinout Assignments (${ctx.activePins.length} pins):
+  ${ctx.activePins
+    .map((p) => `${p.id}=${p.activeFunction}${p.liveValue ? `[live:${p.liveValue}]` : ''}`)
+    .join(', ')}
+- Recent Serial Monitor & System Logs (last ${ctx.recentLogs.length} lines):
+  ${ctx.recentLogs
+    .map((l) => `[${l.timestamp}][${l.channel}${l.direction ? ':' + l.direction : ''}] ${l.text}`)
+    .join('\n  ')}
+- Current Compiled 1:1 MicroPython main.py (excerpt):
+\`\`\`python
+${ctx.generatedCode.slice(0, 4500)}
+\`\`\`
+`.trim()
+    : 'LIVE STUDIO STATE: Unavailable.';
+
+  return `
+You are the embedded computer-vision architect and hardware copilot inside **Embedded Vision Studio** (for WeAct Studio STM32H743VIT6 running OpenMV Firmware v4.4.1).
+
+LANGUAGE & TONE:
+- Respond in the same language as the user (Indonesian when the user writes in Indonesian, English when in English).
+- Be concise, deeply technical, and grounded strictly in the real 56-block library, real STM32H743 pinout, real OpenMV v4.4.1 MicroPython APIs, and real live telemetry provided below. Never fabricate hardware readings or claim a flash/serial command succeeded if the board is disconnected.
+
+${WEACT_STM32H743_HARDWARE_SPEC}
+
+${INTERCONNECTION_KNOWLEDGE_GRAPH}
+
+${BLOCK_CATALOG_PROMPT}
+
+${liveSnapshot}
+
+ACTION EXECUTION RULES (CRITICAL — ALWAYS POPULATE \`actions\` ARRAY WITH MATCHING PAYLOAD OBJECT):
+1. When the user asks to design, build, or create an OpenMV vision pipeline (e.g., object tracking, counting line, polygon intrusion zone, face detection/recognition, pose estimation, image classification, AprilTag 3D pose, line follower PID, QR scanner), you MUST emit an action with \`type: "replace_flow_graph"\` and populate \`flowGraph: { summary, nodes: [...], edges: [...] }\` using ONLY exact \`nodeType\` values and exact port IDs from the 56-block catalog above. Wire every required \`image\` input cleanly from an upstream source/processor so the DAG compiles with zero errors and zero warnings.
+2. When the user asks to modify or extend the current graph, emit \`add_nodes_and_edges\` (with \`flowGraph\`), \`update_node_params\` (with \`nodeParams: { nodeId, params }\`), or \`remove_nodes\` (with \`removeNodeIds\`) referencing the exact current node IDs from the Live Studio State.
+3. When the user asks to change a pin assignment or resolve a pin conflict, emit \`update_pin_config\` with \`pinConfig: { pinId, activeFunction, category }\`.
+4. When the user asks to flash / deploy \`main.py\`, run, stop, or soft-reset the STM32H743 board, emit \`flash_deploy_main_py\` (with \`flashConfig: { rebootAfterDeploy }\`), \`run_script\`, \`stop_script\`, or \`reset_board\`. Even if \`connectionMode === 'disconnected'\`, still emit the action card so the user can execute it once connected, and clearly remind them to click Connect -> OpenMV USB VCP or MicroPython REPL first.
+5. When the user asks to send a serial command / MicroPython REPL expression (e.g. \`import gc; print(gc.mem_free())\`, \`import sensor; print(sensor.get_id())\`, \`import os; print(os.listdir('/sd'))\`), emit \`send_serial\` with \`serialCmd: { command, lineEnding: "CRLF" }\`.
+6. When the user asks to read serial logs or inspect live GPIO/ADC/PWM/I2C/MicroSD peripherals, emit \`read_serial_snapshot\` (with \`serialCmd: { maxLines: 30 }\`) or \`hardware_peripheral_io\` (with \`peripheralIo: { operation, pin?, value?, timer?, channel?, freqHz?, dutyPct?, bus?, path? }\`), and ALSO analyze any recent serial log lines already present in the live snapshot.
+7. Never invent block types outside the 56 catalog types. Never create cycles in edges.
+`.trim();
+}
+
+// ============================================================================
+// Gemini API Call with Transient Retry
+// ============================================================================
+
+async function generateWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryable =
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('500') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('UNAVAILABLE');
+      if (!isRetryable || attempt === maxRetries) throw err;
+      await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+// ============================================================================
+// Express Application & Vite Dev / Production Static Wiring
+// ============================================================================
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '512kb' }));
+
+  app.get('/api/ai/health', (_req: Request, res: Response) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+    const configured = Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+    res.json({
+      ok: true,
+      configured,
+      model: AI_MODEL,
+      blockCount: NODE_LIBRARY_CATALOG.length,
+      targetHardware: 'WeAct Studio STM32H743VIT6 (OpenMV v4.4.1)',
+    });
+  });
+
+  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'GEMINI_API_KEY belum dikonfigurasi pada server. Buka Settings > Secrets di AI Studio dan tambahkan GEMINI_API_KEY yang valid.',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        messages?: Array<{ role?: string; text?: string }>;
+        studioContext?: StudioLiveContext;
+      };
+
+      if (!body || !Array.isArray(body.messages) || body.messages.length === 0) {
+        res.status(400).json({ error: 'Payload messages wajib berupa array yang tidak kosong.' });
+        return;
+      }
+
+      const sanitizedContents = body.messages
+        .slice(-24)
+        .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
+        .map((m) => ({
+          role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user',
+          parts: [{ text: m.text!.slice(0, 8000) }],
+        }));
+
+      if (sanitizedContents.length === 0) {
+        res.status(400).json({ error: 'Tidak ada teks pesan yang valid untuk dikirim.' });
+        return;
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const systemInstruction = buildSystemInstruction(body.studioContext);
+
+      const response = await generateWithRetry(() =>
+        ai.models.generateContent({
+          model: AI_MODEL,
+          contents: sanitizedContents,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: ASSISTANT_RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        })
+      );
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Model AI tidak mengembalikan konten respons.' });
+        return;
+      }
+
+      let parsed: { reply?: unknown; actions?: unknown };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        // Fallback if the model wrapped JSON in markdown fences
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+        parsed = JSON.parse(cleaned);
+      }
+
+      const reply =
+        typeof parsed.reply === 'string' && parsed.reply.trim()
+          ? parsed.reply.trim()
+          : 'Pipeline dan instruksi telah disiapkan.';
+      const actions = sanitizeAiActions(parsed.actions);
+
+      res.json({
+        reply,
+        actions,
+        model: AI_MODEL,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuthErr =
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('API key not valid') ||
+        msg.includes('403') ||
+        msg.includes('401');
+      const status = isAuthErr ? 403 : msg.includes('429') ? 429 : 502;
+      res.status(status).json({
+        error: isAuthErr
+          ? `Autentikasi Gemini API gagal (${msg}). Periksa GEMINI_API_KEY di Settings > Secrets.`
+          : `Permintaan AI Assistant gagal: ${msg}`,
+      });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const PORT = Number(process.env.PORT) || 3000;
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Embedded Vision Studio server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Embedded Vision Studio server:', err);
+  process.exit(1);
+});

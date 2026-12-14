@@ -60,6 +60,7 @@ interface FlowCanvasProps {
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
   connectionMode: ConnectionMode;
+  fitRequestVersion?: number;
 }
 
 // Fluent Design System pastel header + crisp border tokens matching attachments 1 & 3
@@ -244,6 +245,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   liveFrameCanvas,
   frameVersion,
   connectionMode,
+  fitRequestVersion = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const userInteractedRef = useRef(false);
@@ -308,6 +310,18 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     setPan({ x: centeredX, y: Math.max(Math.round(topToolbarH - minY * nextZoom), centeredY) });
     return true;
   }, [nodes]);
+
+  // Trigger clean fit whenever an AI-generated pipeline replaces or updates the graph
+  useEffect(() => {
+    if (fitRequestVersion <= 0) return;
+    userInteractedRef.current = false;
+    const raf = requestAnimationFrame(() => handleFitView());
+    const t = window.setTimeout(() => handleFitView(), 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [fitRequestVersion, handleFitView]);
 
   // Fit immediately on mount, font load, and container resize (until the user manually pans or zooms)
   useLayoutEffect(() => {

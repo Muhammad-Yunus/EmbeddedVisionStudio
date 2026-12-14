@@ -12,6 +12,18 @@ import { ConsolePanel } from './components/ConsolePanel';
 import { VideoStreamPanel } from './components/VideoStreamPanel';
 import { CodeEditorPanel } from './components/CodeEditorPanel';
 import { MlTrainingStudio } from './components/MlTrainingStudio';
+import { AiAssistantPanel } from './components/AiAssistantPanel';
+import { PresetGalleryModal } from './components/PresetGalleryModal';
+import {
+  AiStudioAction,
+  buildStudioLiveContext,
+  materializeAiFlowGraph,
+} from './ai/studioKnowledge';
+import {
+  applyPresetPinOverrides,
+  materializeProjectPreset,
+  ProjectPreset,
+} from './data/projectPresets';
 import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
 import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NODE_LIBRARY_CATALOG, NodeTemplate } from './data/nodeCatalog';
 import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
@@ -58,7 +70,17 @@ export default function App() {
     return 'graph';
   });
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showAiPanel, setShowAiPanel] = useState<boolean>(() => {
+    const q = new URLSearchParams(window.location.search).get('ai');
+    return q === '1' || q === 'true';
+  });
+  const [showPresetsModal, setShowPresetsModal] = useState<boolean>(() => {
+    const q = new URLSearchParams(window.location.search).get('presets');
+    return q === '1' || q === 'true';
+  });
+  const [activePresetId, setActivePresetId] = useState<string | null>('preset_01_smart_tflite_inspector');
   const [showNodePreviews, setShowNodePreviews] = useState(true);
+  const [fitRequestVersion, setFitRequestVersion] = useState(0);
   const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
@@ -1248,6 +1270,338 @@ export default function App() {
     [nodes, appendLog]
   );
 
+  // === Live Studio Context & Real Action Executor for AI Pipeline Assistant ===
+  const studioContext = useMemo(
+    () =>
+      buildStudioLiveContext({
+        viewMode,
+        connectionMode,
+        deviceInfo,
+        baudRate,
+        frameStats,
+        isGraphValid: compilation.isValid,
+        nodes,
+        edges,
+        problems: compilation.problems,
+        generatedCode: activeCode,
+        pins,
+        pinLiveValues,
+        logs,
+        latestReplLine,
+      }),
+    [
+      viewMode,
+      connectionMode,
+      deviceInfo,
+      baudRate,
+      frameStats,
+      compilation.isValid,
+      compilation.problems,
+      nodes,
+      edges,
+      activeCode,
+      pins,
+      pinLiveValues,
+      logs,
+      latestReplLine,
+    ]
+  );
+
+  const handleLoadPreset = useCallback(
+    (preset: ProjectPreset) => {
+      const { nodes: nextNodes, edges: nextEdges } = materializeProjectPreset(preset);
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      if (preset.pinOverrides && preset.pinOverrides.length > 0) {
+        setPins((prev) => applyPresetPinOverrides(prev, preset));
+      }
+      setActivePresetId(preset.id);
+      setSelectedNodeId(null);
+      setCustomCode(null);
+      setFitRequestVersion((v) => v + 1);
+      if (viewMode === 'train') setViewMode('graph');
+      appendLog(
+        'system',
+        `Loaded Preset #${String(preset.number).padStart(2, '0')} "${preset.name}" (${nextNodes.length} nodes, ${nextEdges.length} links).`,
+        'info'
+      );
+    },
+    [viewMode, appendLog]
+  );
+
+  const handleToggleAiPanel = useCallback(() => {
+    setShowAiPanel((prev) => {
+      const next = !prev;
+      if (next && window.innerWidth < 1520) {
+        setShowRightPanel(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleExecuteAiAction = useCallback(
+    async (action: AiStudioAction): Promise<{ ok: boolean; message: string }> => {
+      const driver = serialDriverRef.current;
+      const isHwReady =
+        (connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') &&
+        driver.isConnected();
+
+      switch (action.type) {
+        case 'replace_flow_graph': {
+          const built = materializeAiFlowGraph(action.nodes, action.edges, nodes, edges, 'replace');
+          if (built.nodes.length === 0) {
+            return { ok: false, message: 'Tidak ada blok OpenMV valid yang dihasilkan.' };
+          }
+          setNodes(built.nodes);
+          setEdges(built.edges);
+          setCustomCode(null);
+          setFitRequestVersion((v) => v + 1);
+          if (viewMode === 'train') setViewMode('graph');
+          const check = compileFlowGraphToMicroPython(built.nodes, built.edges, pins, softwareModules);
+          const warnSummary = built.skippedWarnings.length > 0 ? ` (${built.skippedWarnings.join('; ')})` : '';
+          const msg = `Applied ${built.nodes.length} nodes & ${built.edges.length} links · Graph ${
+            check.isValid ? 'Valid' : `${check.problems.length} issue(s)`
+          }${warnSummary}`;
+          appendLog('system', `[AI Assistant] ${msg}`, 'info');
+          return { ok: true, message: msg };
+        }
+
+        case 'add_nodes_and_edges': {
+          const built = materializeAiFlowGraph(action.nodes, action.edges, nodes, edges, 'append');
+          setNodes(built.nodes);
+          setEdges(built.edges);
+          setCustomCode(null);
+          setFitRequestVersion((v) => v + 1);
+          if (viewMode === 'train') setViewMode('graph');
+          const msg = `Added ${built.addedNodeCount} node(s) & ${built.addedEdgeCount} link(s) to canvas.`;
+          appendLog('system', `[AI Assistant] ${msg}`, 'info');
+          return { ok: true, message: msg };
+        }
+
+        case 'update_node_params': {
+          const target = nodes.find((n) => n.id === action.nodeId);
+          if (!target) {
+            return { ok: false, message: `Node ID "${action.nodeId}" tidak ditemukan pada canvas saat ini.` };
+          }
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === action.nodeId ? { ...n, params: { ...n.params, ...action.params } } : n
+            )
+          );
+          setCustomCode(null);
+          setSelectedNodeId(action.nodeId);
+          const msg = `Updated ${target.title} (${action.nodeId}): ${Object.entries(action.params)
+            .map(([k, v]) => `${k}=${String(v)}`)
+            .join(', ')}`;
+          appendLog('system', `[AI Assistant] ${msg}`, 'info');
+          return { ok: true, message: msg };
+        }
+
+        case 'remove_nodes': {
+          const idSet = new Set(action.nodeIds);
+          const existingCount = nodes.filter((n) => idSet.has(n.id)).length;
+          if (existingCount === 0) {
+            return { ok: false, message: `Node ID (${action.nodeIds.join(', ')}) tidak ditemukan.` };
+          }
+          setNodes((prev) => prev.filter((n) => !idSet.has(n.id)));
+          setEdges((prev) =>
+            prev.filter((e) => !idSet.has(e.sourceNodeId) && !idSet.has(e.targetNodeId))
+          );
+          setCustomCode(null);
+          const msg = `Removed ${existingCount} node(s) & connected wires.`;
+          appendLog('system', `[AI Assistant] ${msg}`, 'info');
+          return { ok: true, message: msg };
+        }
+
+        case 'update_pin_config': {
+          const exists = pins.some((p) => p.id === action.pinId);
+          if (!exists) {
+            return { ok: false, message: `Pin STM32H743 "${action.pinId}" tidak valid.` };
+          }
+          handleUpdatePin(action.pinId, action.activeFunction, action.category);
+          return { ok: true, message: `Configured pin ${action.pinId} -> ${action.activeFunction}` };
+        }
+
+        case 'read_serial_snapshot': {
+          const limit = action.maxLines ?? 30;
+          const serialEntries = logs.filter((l) => l.channel === 'serial' || l.direction === 'error').slice(-limit);
+          if (serialEntries.length === 0) {
+            return {
+              ok: true,
+              message: `Serial buffer kosong. Status terakhir: ${latestReplLine}`,
+            };
+          }
+          const formatted = serialEntries
+            .map((l) => `[${l.timestamp}] ${l.direction ? l.direction.toUpperCase() + ': ' : ''}${l.text}`)
+            .join('\n');
+          return { ok: true, message: formatted };
+        }
+
+        case 'send_serial': {
+          if (!isHwReady) {
+            return {
+              ok: false,
+              message: 'Board STM32H743 belum terhubung. Klik Connect -> OpenMV USB VCP atau MicroPython REPL.',
+            };
+          }
+          const ending = action.lineEnding ?? '\r\n';
+          await driver.sendReplText(action.command + ending);
+          appendLog('serial', action.command, 'tx');
+          let rxReply = '';
+          if (connectionMode === 'openmv-vcp') {
+            await new Promise((r) => setTimeout(r, 220));
+            const polled = await driver.pollTxBuffer().catch(() => '');
+            if (polled) {
+              rxReply = polled.trim();
+              appendLog('serial', rxReply, 'rx');
+            }
+          }
+          return {
+            ok: true,
+            message: rxReply ? `TX: ${action.command}\nRX: ${rxReply}` : `TX sent: ${action.command}`,
+          };
+        }
+
+        case 'flash_deploy_main_py': {
+          if (!isHwReady) {
+            return {
+              ok: false,
+              message: 'Hubungkan WeAct STM32H743 via OpenMV USB VCP atau MicroPython REPL sebelum flash main.py.',
+            };
+          }
+          setIsDeploying(true);
+          try {
+            const res = await driver.deployMainPy(activeCode, {
+              rebootAfterDeploy: action.rebootAfterDeploy,
+              runImmediately: !action.rebootAfterDeploy && connectionMode === 'openmv-vcp',
+            });
+            setDeviceInfo((d) => ({ ...d, scriptRunning: !action.rebootAfterDeploy }));
+            const msg = `Flashed main.py (${res.bytesWritten} B) via ${res.method}${
+              action.rebootAfterDeploy ? ' + standalone reboot.' : ' & started execution.'
+            }`;
+            appendLog('system', `[AI Assistant] ${msg}`, 'info');
+            return { ok: true, message: msg };
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            appendLog('system', `Deploy main.py failed: ${errMsg}`, 'error');
+            return { ok: false, message: errMsg };
+          } finally {
+            setIsDeploying(false);
+          }
+        }
+
+        case 'run_script': {
+          if (!isHwReady) {
+            return { ok: false, message: 'Tidak ada board STM32H743 terhubung.' };
+          }
+          await handleRunScript();
+          return { ok: true, message: `Script (${activeCode.length} bytes) dieksekusi di STM32H743.` };
+        }
+
+        case 'stop_script': {
+          if (!isHwReady) {
+            return { ok: false, message: 'Tidak ada board STM32H743 terhubung.' };
+          }
+          await handleStopScript();
+          return { ok: true, message: 'Eksekusi script pada STM32H743 dihentikan.' };
+        }
+
+        case 'reset_board': {
+          if (!isHwReady) {
+            return { ok: false, message: 'Tidak ada board STM32H743 terhubung.' };
+          }
+          await handleSysResetBoard();
+          return { ok: true, message: 'Soft reset dikirim ke WeAct STM32H743.' };
+        }
+
+        case 'hardware_peripheral_io': {
+          if (!isHwReady) {
+            return {
+              ok: false,
+              message: 'Hubungkan WeAct STM32H743 via USB VCP / REPL untuk membaca atau menulis peripheral.',
+            };
+          }
+          setIsIoBusy(true);
+          try {
+            switch (action.operation) {
+              case 'read_gpio': {
+                const pin = action.pin || 'PC13';
+                const res = await readGpioPinHardware(driver, pin);
+                if (!res.ok) return { ok: false, message: res.error || 'GPIO read failed' };
+                const valStr = res.value === 1 ? 'HIGH (1)' : 'LOW (0)';
+                setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+                appendLog('serial', `[HW READ] Pin ${res.pin} = ${valStr}`, 'rx');
+                return { ok: true, message: `Pin ${res.pin} = ${valStr}` };
+              }
+              case 'write_gpio': {
+                const pin = action.pin || 'PE3';
+                const val: 0 | 1 = action.value === 0 ? 0 : 1;
+                const res = await writeGpioPinHardware(driver, pin, val);
+                if (!res.ok) return { ok: false, message: res.error || 'GPIO write failed' };
+                const valStr = res.value === 1 ? 'HIGH (1)' : 'LOW (0)';
+                setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+                appendLog('serial', `[HW WRITE] Pin ${res.pin} -> ${valStr}`, 'tx');
+                return { ok: true, message: `Pin ${res.pin} set to ${valStr}` };
+              }
+              case 'read_adc': {
+                const pin = action.pin || 'PA0';
+                const res = await readAdcPinHardware(driver, pin);
+                if (!res.ok) return { ok: false, message: res.error || 'ADC read failed' };
+                const valStr = `${res.millivolts} mV (raw=${res.raw})`;
+                setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+                appendLog('serial', `[HW ADC] ${res.pin} = ${valStr}`, 'rx');
+                return { ok: true, message: `ADC ${res.pin} = ${valStr}` };
+              }
+              case 'write_pwm': {
+                const pin = action.pin || 'PB13';
+                const timer = action.timer ?? 1;
+                const ch = action.channel ?? 1;
+                const freq = action.freqHz ?? 2400;
+                const duty = action.dutyPct ?? 50;
+                const res = await writePwmPinHardware(driver, pin, timer, ch, freq, duty);
+                if (!res.ok) return { ok: false, message: res.error || 'PWM write failed' };
+                const valStr = `PWM ${res.freqHz}Hz ${res.dutyPct}%`;
+                setPinLiveValues((prev) => ({ ...prev, [res.pin]: valStr }));
+                appendLog('serial', `[HW PWM] ${res.pin} TIM${timer}CH${ch} -> ${res.freqHz}Hz @ ${res.dutyPct}%`, 'tx');
+                return { ok: true, message: `${res.pin} TIM${timer}CH${ch} -> ${res.freqHz} Hz @ ${res.dutyPct}%` };
+              }
+              case 'scan_i2c': {
+                const bus = action.bus ?? 1;
+                const res = await scanI2cBusHardware(driver, bus);
+                if (!res.ok) return { ok: false, message: res.error || 'I2C scan failed' };
+                const summary = res.addresses.length > 0 ? res.addresses.join(', ') : 'No I2C devices found';
+                appendLog('serial', `[HW I2C${res.bus} SCAN] ${summary}`, 'rx');
+                return { ok: true, message: `I2C${res.bus} addresses: ${summary}` };
+              }
+              case 'list_sd': {
+                const mount = action.path || '/sd';
+                const res = await listSdCardHardware(driver, mount);
+                if (!res.ok) return { ok: false, message: res.error || 'MicroSD list failed' };
+                const list = res.files.length > 0 ? res.files.join(', ') : '(empty)';
+                appendLog('serial', `[HW SD ${res.path}] Files: ${list}`, 'rx');
+                return { ok: true, message: `${res.path}: ${list}` };
+              }
+            }
+          } finally {
+            setIsIoBusy(false);
+          }
+        }
+      }
+    },
+    [
+      connectionMode,
+      nodes,
+      edges,
+      pins,
+      softwareModules,
+      viewMode,
+      logs,
+      latestReplLine,
+      activeCode,
+      appendLog,
+    ]
+  );
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#FBF9F1] text-[#1F2328]">
       {/* Exact Golden-Yellow OpenMV Studio Top Header */}
@@ -1283,6 +1637,9 @@ export default function App() {
         showRightPanel={showRightPanel}
         onShowRightPanel={() => setShowRightPanel(true)}
         onToggleRightPanel={() => setShowRightPanel((v) => !v)}
+        showAiPanel={showAiPanel}
+        onToggleAiPanel={handleToggleAiPanel}
+        onOpenPresets={() => setShowPresetsModal(true)}
       />
 
       {/* Main 3-Column IDE Workspace matching exact mockup geometry */}
@@ -1349,6 +1706,7 @@ export default function App() {
                 liveFrameCanvas={rawFrameCanvasRef.current}
                 frameVersion={frameVersion}
                 connectionMode={connectionMode}
+                fitRequestVersion={fitRequestVersion}
               />
             )}
 
@@ -1424,7 +1782,24 @@ export default function App() {
             onClosePanel={() => setShowRightPanel(false)}
           />
         )}
+
+        {/* DOCKED AI PIPELINE & HARDWARE ASSISTANT PANEL */}
+        {showAiPanel && (
+          <AiAssistantPanel
+            studioContext={studioContext}
+            onExecuteAction={handleExecuteAiAction}
+            onClose={() => setShowAiPanel(false)}
+          />
+        )}
       </div>
+
+      {/* 20 OPENMV PROJECT PRESETS GALLERY MODAL */}
+      <PresetGalleryModal
+        isOpen={showPresetsModal}
+        activePresetId={activePresetId}
+        onSelectPreset={handleLoadPreset}
+        onClose={() => setShowPresetsModal(false)}
+      />
     </div>
   );
 }
