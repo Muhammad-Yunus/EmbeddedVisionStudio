@@ -8,6 +8,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![TensorFlow.js](https://img.shields.io/badge/TensorFlow.js-Real_Training-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://www.tensorflow.org/js)
 [![OpenMV](https://img.shields.io/badge/OpenMV_Firmware-v4.4.1-F3CC38?style=flat-square&logoColor=111827)](https://openmv.io/)
 [![MCU](https://img.shields.io/badge/MCU-STM32H743VIT6_480MHz-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)](https://www.st.com/)
 [![Web Serial](https://img.shields.io/badge/Transport-Web_Serial_USBDBG-16A34A?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API)
@@ -15,7 +16,11 @@
 
 <br />
 
-<img src="./docs/screenshot-main.png" alt="Embedded Vision Studio — Main IDE Workspace" width="100%" />
+<img src="./docs/screenshot-main.png" alt="Embedded Vision Studio — Visual Flow IDE & Digital Twin" width="100%" />
+
+<br />
+
+<img src="./docs/screenshot-train-ml.png" alt="Embedded Vision Studio — TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio" width="100%" />
 
 </div>
 
@@ -23,15 +28,15 @@
 
 ## Overview
 
-**Embedded Vision Studio** is a browser-based visual development environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin, a 56-block node-graph flow editor, a deterministic 1:1 MicroPython compiler, a double-buffered USB framebuffer video viewer, and direct STM32H743 peripheral Read/Write & flash deployment directly over Chrome/Edge Web Serial — with zero desktop installer required.
+**Embedded Vision Studio** is a browser-based visual development and Edge-ML training environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin, a 56-block node-graph flow editor, a deterministic 1:1 MicroPython compiler, an Edge Impulse & Teachable Machine-style **TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio**, a double-buffered USB framebuffer video viewer, and direct STM32H743 peripheral Read/Write & flash deployment over Chrome/Edge Web Serial.
 
 ### Core Capabilities
 
 - **56 OpenMV v4.4.1 Visual Blocks** across 8 categories: `SOURCES`, `AI & DEEP LEARNING` (TFLite Micro, FOMO Object Detection, Image Classification, Face Detection/Recognition, MoveNet Pose Estimation, Semantic Segmentation, Built-in Person Detector), `TRACKING & ANALYTICS` (Multi-Object Centroid Tracker, Line Crossing Counter, Polygon Zone Counter, LAB Color Blob Tracker, Optical Flow, Keypoints, NCC Template Matching, Motion Diff), `IMAGE PROCESSING` (Preprocessing, Binary Threshold, Morphology, Canny Edges, Spatial Filters, Gamma/Color, Warp/Rotation, Crop/Resize, Hough Lines/Circles/Rects, AprilTags, QR/Barcode, Line Regression), `DISPLAY & OSD`, `PERIPHERALS & COMM`, `GPIO & HARDWARE`, and `LOGIC & CONTROL`.
+- **In-Browser TensorFlow Lite Training Studio (`Train ML`)**: Train real `@tensorflow/tfjs` models for **Image Classification**, **Object Detection (Edge Impulse FOMO)** with interactive bounding-box labeling, and **Pose Estimation (Keypoint Heatmaps)** with interactive skeleton annotation — capturing real samples directly from Webcam, connected OpenMV STM32H743 USB stream, or uploaded images.
+- **STM32H743 ARM CMSIS-NN Hardware Optimization & TFLite v3 Compiler**: Performs real representative-dataset activation calibration, per-channel symmetric **INT8** weight quantization (`arm_convolve_wrapper_s8`, `arm_depthwise_conv_s8_opt`, `arm_convolve_1x1_s8_fast`, `arm_fully_connected_s8`, `arm_softmax_s8` Cortex-M7 SIMD kernels), **FP16** compression, magnitude weight pruning, 32-byte D-Cache AXI SRAM arena profiling, and verified `TFL3` Schema v3 FlatBuffer binary compilation + direct `/sd/` flash deploy & Flow Graph sync.
 - **1:1 Visual-to-MicroPython Compiler**: Topologically sorts the node DAG, validates port connections and pin conflicts, and compiles every node block into executable OpenMV v4.4.1 MicroPython (`main.py`) with line-range highlighting in **Node Graph**, **Split**, and **Code** views.
-- **Official OpenMV `usbdbg` Binary Protocol & Raw REPL**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing) for firmware version probing, script execution, stdout streaming, double-buffered 512 KB JPEG/RGB565 framebuffer capture, and MicroPython Raw REPL fallback (`Ctrl+A` / `Ctrl+D`).
-- **Live Hardware Peripheral I/O & Digital Twin**: Inspect and configure all 2×21 header pins on the WeAct STM32H743VIT6 board, and perform real-time GPIO Read/Write, 12-bit ADC sampling, hardware PWM output, I2C bus scanning, and MicroSD `/sd` directory inspection.
-- **One-Click Flash Deployment**: Write compiled `main.py` directly into the STM32H743 onboard flash filesystem with optional standalone reboot.
+- **Official OpenMV `usbdbg` Binary Protocol & Live Hardware I/O**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing) for double-buffered 512 KB framebuffer capture, stdout streaming, 1-click `main.py` & `.tflite` flash deployment, and real-time GPIO / ADC / PWM / I2C / MicroSD RPCs.
 
 ---
 
@@ -40,7 +45,8 @@
 ```text
 .
 ├── docs/
-│   └── screenshot-main.png           # Full-screen desktop UI capture
+│   ├── screenshot-main.png           # Full-screen Visual Flow IDE capture
+│   └── screenshot-train-ml.png       # Full-screen TFLite Training & STM32H7 Optimizer capture
 ├── index.html                        # App entry HTML & font/meta configuration
 ├── metadata.json                     # App manifest & hardware permissions
 ├── package.json                      # Dependencies & build/lint scripts
@@ -58,9 +64,13 @@
     │   └── stm32h743Pinout.ts        # WeAct STM32H743VIT6 2×21 dual-row pin definitions
     ├── compiler/
     │   └── micropythonCompiler.ts    # Topological DAG validator & 1:1 MicroPython codegen
+    ├── ml/
+    │   ├── types.ts                  # Dataset, annotation, STM32H7 profile & TFLite artifact types
+    │   ├── tfTrainer.ts              # Real TF.js Classification / FOMO / Pose training & inference
+    │   └── tfliteSerializer.ts       # TFLite v3 FlatBuffer compiler, INT8 quantizer & H7 profiler
     ├── hardware/
     │   ├── openmvProtocol.ts         # OpenMV USBDBG binary protocol, Raw REPL & flash deploy
-    │   ├── peripheralRpc.ts          # Live STM32H743 GPIO / ADC / PWM / I2C / SD RPC driver
+    │   ├── peripheralRpc.ts          # Live STM32H743 GPIO / ADC / PWM / I2C / SD & binary deploy RPCs
     │   └── visionProcessor.ts        # Real-time RGB histogram & overlay canvas pipeline
     └── components/
         ├── StudioHeader.tsx          # Top menu bar, view switcher, deploy/run & USB connect
@@ -68,6 +78,7 @@
         ├── NodeLibrary.tsx           # Searchable 56-block catalog sidebar (drag or click)
         ├── FlowCanvas.tsx            # Auto-fitting pan/zoom DAG editor & inline node inspector
         ├── CodeEditorPanel.tsx       # 1:1 MicroPython viewer/editor with block line mapping
+        ├── MlTrainingStudio.tsx      # Edge Impulse + Teachable Machine TFLite training & optimizer UI
         ├── ConsolePanel.tsx          # System Log, live Serial Monitor & graph problem diagnostics
         └── VideoStreamPanel.tsx      # Double-buffered USB video stream, snapshots & RGB histogram
 ```
@@ -141,7 +152,8 @@ flowchart TB
 | **UI Framework** | React 19, TypeScript | Component architecture, strict typing, hooks-based state |
 | **Build Tooling** | Vite 8, `@vitejs/plugin-react` | Fast HMR dev server and optimized production bundling |
 | **Styling & Icons** | Tailwind CSS v4, Lucide React | Utility styling, dot-grid canvas, crisp IDE iconography |
-| **Hardware I/O** | Web Serial API (`navigator.serial`) | Direct USB VCP OpenMV `usbdbg` protocol & MicroPython Raw REPL |
+| **Edge ML Engine** | TensorFlow.js (`@tensorflow/tfjs`) + Custom TFLite v3 FlatBuffer Compiler | Real in-browser Classification / FOMO / Pose training, INT8 CMSIS-NN quantization, pruning & `.tflite` binary serialization |
+| **Hardware I/O** | Web Serial API (`navigator.serial`) | Direct USB VCP OpenMV `usbdbg` protocol, MicroPython Raw REPL & chunked binary flash deploy |
 | **Video Capture** | MediaDevices API (`getUserMedia`) & HTML5 Canvas 2D | USB UVC capture, double-buffered JPEG/RGB565 decode, PNG/WebM recording |
 | **Target Firmware** | OpenMV v4.4.1 (MicroPython) | `sensor`, `image`, `tf`, `mjpeg`, `display`, `pyb`, `machine`, `os` |
 | **Target Board** | WeAct Studio STM32H743VIT6 | ARM Cortex-M7 @ 480 MHz, 2 MB Flash, 1 MB SRAM, 2×21 headers |

@@ -21,10 +21,11 @@ import {
   Upload,
   RotateCcw,
   Rocket,
+  BrainCircuit,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
 
-export type WorkspaceViewMode = 'graph' | 'split' | 'code';
+export type WorkspaceViewMode = 'graph' | 'split' | 'code' | 'train';
 
 interface StudioHeaderProps {
   viewMode: WorkspaceViewMode;
@@ -388,6 +389,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   <Video className="w-3.5 h-3.5 text-[#0284C7]" />
                   <span>USB UVC Video Capture</span>
                 </button>
+                <div className="my-1 border-t border-[#ECE7DC]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeViewMode('train');
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-semibold text-[#1F2328]"
+                >
+                  <BrainCircuit className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>Train TFLite Model (STM32H7)</span>
+                </button>
               </div>
             )}
           </div>
@@ -459,6 +472,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           >
             <Code2 className="w-3.5 h-3.5" />
             <span>Code</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('train')}
+            className={`px-4 py-1.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              viewMode === 'train'
+                ? 'bg-[#2B2B2E] text-white shadow-xs'
+                : 'text-[#2B281E] hover:bg-[#F5E7AE]'
+            }`}
+          >
+            <BrainCircuit className="w-3.5 h-3.5" />
+            <span>Train ML</span>
           </button>
         </div>
 

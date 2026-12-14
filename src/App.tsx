@@ -11,11 +11,13 @@ import { FlowCanvas } from './components/FlowCanvas';
 import { ConsolePanel } from './components/ConsolePanel';
 import { VideoStreamPanel } from './components/VideoStreamPanel';
 import { CodeEditorPanel } from './components/CodeEditorPanel';
+import { MlTrainingStudio } from './components/MlTrainingStudio';
 import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
-import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NodeTemplate } from './data/nodeCatalog';
+import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NODE_LIBRARY_CATALOG, NodeTemplate } from './data/nodeCatalog';
 import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
 import { ATTR_IDS, DecodedOpenMVFrame, OpenMVSerialDriver } from './hardware/openmvProtocol';
 import {
+  deployBinaryFileHardware,
   listSdCardHardware,
   readAdcPinHardware,
   readGpioPinHardware,
@@ -23,6 +25,7 @@ import {
   writeGpioPinHardware,
   writePwmPinHardware,
 } from './hardware/peripheralRpc';
+import { CompiledTfliteArtifact } from './ml/types';
 import {
   computeRgbHistogram,
   detectColorBlobs,
@@ -49,7 +52,11 @@ function getTimestamp(): string {
 
 export default function App() {
   // === Workspace Layout State ===
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('graph');
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() => {
+    const q = new URLSearchParams(window.location.search).get('view');
+    if (q === 'graph' || q === 'split' || q === 'code' || q === 'train') return q;
+    return 'graph';
+  });
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [showNodePreviews, setShowNodePreviews] = useState(true);
   const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
@@ -1049,6 +1056,198 @@ export default function App() {
     setEdges((prev) => prev.filter((e) => e.id !== edgeId));
   };
 
+  // === Real STM32H743 Binary .tflite + labels.txt Flash Deployment ===
+  const handleDeployTfliteToHardware = useCallback(
+    async (
+      artifact: CompiledTfliteArtifact,
+      onProgress: (pct: number, stage: string) => void
+    ) => {
+      if (connectionMode !== 'openmv-vcp' && connectionMode !== 'micropython-repl') {
+        appendLog('system', 'Connect WeAct STM32H743 via OpenMV USB VCP or MicroPython REPL before deploying .tflite.', 'error');
+        return;
+      }
+      setIsIoBusy(true);
+      try {
+        const modelPath = `/sd/${artifact.filename}`;
+        onProgress(5, `Writing ${modelPath} (${(artifact.bytes.length / 1024).toFixed(1)} KB)...`);
+        const resModel = await deployBinaryFileHardware(
+          serialDriverRef.current,
+          modelPath,
+          artifact.bytes,
+          (pct) => onProgress(Math.round(pct * 0.85), `Flashing ${modelPath} (${pct}%)...`)
+        );
+        if (!resModel.ok) {
+          appendLog('system', `Failed writing ${modelPath}: ${resModel.error ?? 'Unknown error'}`, 'error');
+          return;
+        }
+        onProgress(90, 'Writing /sd/labels.txt...');
+        const labelsBytes = new TextEncoder().encode(artifact.labelsText);
+        const resLabels = await deployBinaryFileHardware(
+          serialDriverRef.current,
+          '/sd/labels.txt',
+          labelsBytes,
+          (pct) => onProgress(90 + Math.round(pct * 0.1), 'Finalizing /sd/labels.txt...')
+        );
+        if (!resLabels.ok) {
+          appendLog('system', `Model written, but /sd/labels.txt failed: ${resLabels.error ?? 'Unknown error'}`, 'error');
+          return;
+        }
+        onProgress(100, `Deployed ${modelPath} + /sd/labels.txt`);
+        appendLog(
+          'system',
+          `Deployed ${modelPath} (${resModel.bytesWritten} B) and /sd/labels.txt (${resLabels.bytesWritten} B) to WeAct STM32H743 MicroSD.`,
+          'info'
+        );
+      } catch (err) {
+        appendLog('system', `TFLite hardware deploy failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      } finally {
+        setIsIoBusy(false);
+      }
+    },
+    [connectionMode, appendLog]
+  );
+
+  // === Sync Compiled TFLite Artifact Directly Into Visual Flow Graph & 1:1 MicroPython ===
+  const handleSyncModelToFlowGraph = useCallback(
+    (artifact: CompiledTfliteArtifact, labels: string[]) => {
+      const targetNodeType =
+        artifact.task === 'classification'
+          ? 'classification'
+          : artifact.task === 'object_detection'
+            ? 'object_detection'
+            : 'pose_estimation';
+      const tpl = NODE_LIBRARY_CATALOG.find((t) => t.type === targetNodeType);
+      const modelPath = `/sd/${artifact.filename}`;
+      const labelsPath = '/sd/labels.txt';
+
+      // Check if an AI inference node already exists so we can update it in-place and preserve all graph links
+      const existingAiNode = nodes.find(
+        (n) =>
+          n.type === targetNodeType ||
+          n.type === 'tflite_inference' ||
+          n.type === 'classification' ||
+          n.type === 'object_detection' ||
+          n.type === 'pose_estimation'
+      );
+
+      if (existingAiNode && tpl) {
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.id === existingAiNode.id) {
+              return {
+                ...n,
+                type: tpl.type,
+                title: tpl.title,
+                subtitle: `${tpl.subtitle} (${artifact.inputSize}px ${artifact.profile.quantization === 'int8_cmsis_nn' ? 'INT8' : 'FP'})`,
+                inputs: tpl.inputs,
+                outputs: tpl.outputs,
+                params: {
+                  ...tpl.defaultParams,
+                  model: modelPath,
+                  labels: labelsPath,
+                  loadToFb: true,
+                },
+              };
+            }
+            if (n.type === 'camera_input') {
+              return {
+                ...n,
+                params: {
+                  ...n.params,
+                  pixformat: artifact.colorMode === 'GRAYSCALE' ? 'GRAYSCALE' : 'RGB565',
+                },
+              };
+            }
+            return n;
+          })
+        );
+        // Remap outgoing edge sourcePortId if port IDs differ (e.g., detections -> keypoints/label)
+        setEdges((prev) =>
+          prev.map((e) => {
+            if (e.sourceNodeId !== existingAiNode.id) return e;
+            const validPort = tpl.outputs.some((p) => p.id === e.sourcePortId);
+            if (validPort) return e;
+            const fallbackOut =
+              e.targetPortId === 'image'
+                ? tpl.outputs.find((p) => p.dataType === 'image') ?? tpl.outputs[0]
+                : tpl.outputs[0];
+            return fallbackOut ? { ...e, sourcePortId: fallbackOut.id } : e;
+          })
+        );
+        setSelectedNodeId(existingAiNode.id);
+      } else if (tpl) {
+        const newId = `node_${targetNodeType}_${Date.now().toString().slice(-4)}`;
+        const sourceImageNode =
+          nodes.find((n) => n.type === 'image_preprocessor') ??
+          nodes.find((n) => n.type === 'camera_input');
+        const newNode: FlowNode = {
+          id: newId,
+          type: tpl.type,
+          title: tpl.title,
+          subtitle: tpl.subtitle,
+          category: tpl.category,
+          theme: tpl.theme,
+          x: 256,
+          y: 260,
+          width: tpl.width,
+          inputs: tpl.inputs,
+          outputs: tpl.outputs,
+          params: {
+            ...tpl.defaultParams,
+            model: modelPath,
+            labels: labelsPath,
+            loadToFb: true,
+          },
+          hasPreview: tpl.hasPreview,
+          previewEnabled: Boolean(tpl.hasPreview),
+          previewStage: tpl.previewStage,
+          boundPins: tpl.boundPins,
+          peripheralResource: tpl.peripheralResource,
+        };
+        setNodes((prev) => [
+          ...prev.map((n) =>
+            n.type === 'camera_input'
+              ? {
+                  ...n,
+                  params: {
+                    ...n.params,
+                    pixformat: artifact.colorMode === 'GRAYSCALE' ? 'GRAYSCALE' : 'RGB565',
+                  },
+                }
+              : n
+          ),
+          newNode,
+        ]);
+        if (sourceImageNode) {
+          const srcOutPort = sourceImageNode.outputs.find((p) => p.dataType === 'image') ?? sourceImageNode.outputs[0];
+          const tgtInPort = tpl.inputs[0];
+          if (srcOutPort && tgtInPort) {
+            setEdges((prev) => [
+              ...prev,
+              {
+                id: `e_sync_${Date.now()}`,
+                sourceNodeId: sourceImageNode.id,
+                sourcePortId: srcOutPort.id,
+                targetNodeId: newId,
+                targetPortId: tgtInPort.id,
+              },
+            ]);
+          }
+        }
+        setSelectedNodeId(newId);
+      }
+
+      setCustomCode(null);
+      setViewMode('split');
+      appendLog(
+        'system',
+        `Synced ${modelPath} (${artifact.task}, ${artifact.inputSize}x${artifact.inputSize} ${artifact.colorMode}, ${labels.length} labels) to Flow Graph & 1:1 MicroPython compiler.`,
+        'info'
+      );
+    },
+    [nodes, appendLog]
+  );
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#FBF9F1] text-[#1F2328]">
       {/* Exact Golden-Yellow OpenMV Studio Top Header */}
@@ -1118,12 +1317,14 @@ export default function App() {
           onResetBoard={handleSysResetBoard}
         />
 
-        {/* CENTER WORKSPACE: (Node Library + Flow Canvas / Code) stacked above Bottom Console */}
+        {/* CENTER WORKSPACE: (Node Library + Flow Canvas / Code / Train ML) stacked above Bottom Console */}
         <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white">
           <div className="flex-1 min-h-0 flex overflow-hidden">
-            {viewMode !== 'code' && <NodeLibrary onAddNode={handleAddNode} />}
+            {(viewMode === 'graph' || viewMode === 'split') && (
+              <NodeLibrary onAddNode={handleAddNode} />
+            )}
 
-            {viewMode !== 'code' && (
+            {(viewMode === 'graph' || viewMode === 'split') && (
               <FlowCanvas
                 nodes={nodes}
                 edges={edges}
@@ -1164,6 +1365,18 @@ export default function App() {
                 nodeLineRanges={compilation.nodeLineRanges}
               />
             )}
+
+            {/* Keep MlTrainingStudio mounted when hidden so trained TF.js models & captured datasets survive tab switching */}
+            <div className={viewMode === 'train' ? 'flex-1 min-w-0 h-full flex' : 'hidden'}>
+              <MlTrainingStudio
+                connectionMode={connectionMode}
+                liveFrameCanvas={rawFrameCanvasRef.current}
+                frameVersion={frameVersion}
+                onLog={appendLog}
+                onDeployTfliteToHardware={handleDeployTfliteToHardware}
+                onSyncModelToFlowGraph={handleSyncModelToFlowGraph}
+              />
+            </div>
           </div>
 
           {/* BOTTOM CONSOLE: System Log | Serial Monitor | Problems */}

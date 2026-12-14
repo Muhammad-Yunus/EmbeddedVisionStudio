@@ -155,3 +155,60 @@ except Exception as e:
 `;
   return driver.executePeripheralCommand<SdListResult>(script);
 }
+
+export interface BinaryDeployResult {
+  ok: boolean;
+  path: string;
+  bytesWritten: number;
+  error?: string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+/**
+ * Writes a real binary file (such as a compiled `.tflite` model or `labels.txt`)
+ * directly onto the connected WeAct STM32H743VIT6 filesystem (`/sd/...` or `/...`)
+ * in safe 1.5 KB base64 chunks via MicroPython `ubinascii.a2b_base64`.
+ */
+export async function deployBinaryFileHardware(
+  driver: OpenMVSerialDriver,
+  remotePath: string,
+  data: Uint8Array,
+  onProgress?: (pct: number) => void
+): Promise<BinaryDeployResult> {
+  const safePath = remotePath.replace(/[^a-zA-Z0-9/._-]/g, '') || '/sd/trained.tflite';
+  const chunkSize = 1536;
+  const totalChunks = Math.max(1, Math.ceil(data.length / chunkSize));
+  let written = 0;
+
+  for (let idx = 0; idx < totalChunks; idx++) {
+    const start = idx * chunkSize;
+    const slice = data.subarray(start, Math.min(data.length, start + chunkSize));
+    const b64 = uint8ToBase64(slice);
+    const mode = idx === 0 ? 'wb' : 'ab';
+    const script = `
+import ubinascii, ujson
+try:
+    with open("${safePath}", "${mode}") as f:
+        n = f.write(ubinascii.a2b_base64("${b64}"))
+    print("__OMV_IO__:" + ujson.dumps({"ok": True, "path": "${safePath}", "bytesWritten": n}))
+except Exception as e:
+    print("__OMV_IO__:" + ujson.dumps({"ok": False, "path": "${safePath}", "bytesWritten": 0, "error": str(e)}))
+`;
+    const res = await driver.executePeripheralCommand<BinaryDeployResult>(script, 8000);
+    if (!res.ok) {
+      return { ok: false, path: safePath, bytesWritten: written, error: res.error ?? 'Flash write failed' };
+    }
+    written += res.bytesWritten;
+    onProgress?.(Math.round(((idx + 1) / totalChunks) * 100));
+  }
+
+  return { ok: true, path: safePath, bytesWritten: written };
+}
+
