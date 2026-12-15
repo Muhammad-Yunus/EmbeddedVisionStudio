@@ -187,9 +187,12 @@ export function compileFlowGraphToMicroPython(
     }
   }
 
-  // 3. Validate STM32H743 Pinout Assignments
+  // 3. Validate STM32H743 Pinout Assignments & Detect Real Hardware Conflicts
   const pinMap = new Map<string, Stm32PinConfig>();
   pins.forEach((p) => pinMap.set(p.id, p));
+
+  const pinOwners = new Map<string, FlowNode[]>();
+  const RESERVED_BUS_RE = /^(DCMI_|SD_|USB_|QSPI_|SWDIO|SWCLK|NRST|BOOT0)/i;
 
   for (const node of nodes) {
     const pinParam =
@@ -197,16 +200,50 @@ export function compileFlowGraphToMicroPython(
         ? node.params.pin.toUpperCase()
         : null;
     if (pinParam) {
+      const owners = pinOwners.get(pinParam) ?? [];
+      owners.push(node);
+      pinOwners.set(pinParam, owners);
+
       const pinCfg = pinMap.get(pinParam);
-      if (pinCfg && pinCfg.category === 'unassigned') {
-        problems.push({
-          id: `prob_pin_${node.id}`,
-          severity: 'warning',
-          nodeId: node.id,
-          pinId: pinParam,
-          message: `"${node.title}" uses ${pinParam}, which is marked Unassigned in Pinout Configurator.`,
-        });
+      if (pinCfg) {
+        if (pinCfg.category === 'unassigned') {
+          problems.push({
+            id: `prob_pin_${node.id}`,
+            severity: 'warning',
+            nodeId: node.id,
+            pinId: pinParam,
+            message: `"${node.title}" uses ${pinParam}, which is marked Unassigned in Pinout Configurator.`,
+          });
+        } else if (
+          (node.type === 'onboard_led' ||
+            node.type === 'gpio_pin' ||
+            node.type === 'push_button' ||
+            node.type === 'pwm_buzzer' ||
+            node.type === 'servo_controller' ||
+            node.type === 'adc_input') &&
+          RESERVED_BUS_RE.test(pinCfg.activeFunction)
+        ) {
+          problems.push({
+            id: `prob_pin_conflict_${node.id}`,
+            severity: 'warning',
+            nodeId: node.id,
+            pinId: pinParam,
+            message: `Pin conflict: "${node.title}" targets ${pinParam}, currently assigned to ${pinCfg.activeFunction} in Pinout Configurator.`,
+          });
+        }
       }
+    }
+  }
+
+  for (const [pinId, owners] of pinOwners.entries()) {
+    if (owners.length > 1) {
+      problems.push({
+        id: `prob_pin_dup_${pinId}`,
+        severity: 'error',
+        nodeId: owners[0].id,
+        pinId,
+        message: `Duplicate STM32 pin ${pinId} shared by ${owners.map((o) => `"${o.title}"`).join(' & ')}. Assign distinct pins.`,
+      });
     }
   }
 

@@ -53,15 +53,23 @@ const PY_PIN_RESOLVER = `def _p(n):
 
 export async function readGpioPinHardware(
   driver: OpenMVSerialDriver,
-  pinName: string
+  pinName: string,
+  pullMode?: 'PULL_DOWN' | 'PULL_UP' | 'PULL_NONE'
 ): Promise<GpioReadResult> {
   const pin = sanitizePinName(pinName);
+  const effectivePull = pullMode ?? (pin === 'PC13' ? 'PULL_DOWN' : 'PULL_NONE');
+  const pullExpr =
+    effectivePull === 'PULL_DOWN'
+      ? ', pyb.Pin.PULL_DOWN'
+      : effectivePull === 'PULL_UP'
+        ? ', pyb.Pin.PULL_UP'
+        : '';
   const script = `
 import pyb, ujson
 ${PY_PIN_RESOLVER}
 try:
     p = _p("${pin}")
-    p.init(pyb.Pin.IN)
+    p.init(pyb.Pin.IN${pullExpr})
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "pin": "${pin}", "value": int(p.value())}))
 except Exception as e:
     print("__OMV_IO__:" + ujson.dumps({"ok": False, "pin": "${pin}", "value": 0, "error": str(e)}))

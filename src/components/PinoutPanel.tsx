@@ -5,7 +5,12 @@ import { HARDWARE_RESOURCES } from '../data/stm32h743Pinout';
 
 interface PinoutPanelProps {
   pins: Stm32PinConfig[];
-  onUpdatePin: (pinId: string, activeFunction: string, category: PinCategory) => void;
+  onUpdatePin: (
+    pinId: string,
+    activeFunction: string,
+    category: PinCategory,
+    peripheralGroup?: Stm32PinConfig['peripheralGroup']
+  ) => void;
   onResetPins: () => void;
   highlightedResource: string | null;
   onSelectResource: (res: string | null) => void;
@@ -16,6 +21,9 @@ interface PinoutPanelProps {
   connectionMode: ConnectionMode;
   deviceInfo: DeviceInfo;
   boundPinsFromGraph: Set<string>;
+  boundPinNodes?: Record<string, { id: string; title: string; type: string }[]>;
+  pinConflicts?: Record<string, string>;
+  onSelectBoundNode?: (nodeId: string) => void;
   isHardwareConnected: boolean;
   isIoBusy: boolean;
   pinLiveValues: Record<string, string>;
@@ -48,7 +56,7 @@ const PAD_RING_COLOR: Record<PinCategory, string> = {
   unassigned: '#C8A23E',
 };
 
-const AVAILABLE_SW_MODULES = ['sensor', 'image', 'time', 'pyb', 'machine', 'display', 'ml', 'os', 'ustruct'];
+const AVAILABLE_SW_MODULES = ['sensor', 'image', 'time', 'pyb', 'machine', 'tf', 'lcd', 'os', 'ujson', 'math', 'ustruct'];
 
 /**
  * Strictly monotonic non-crossing vertical layout solver for side pin callouts.
@@ -113,6 +121,9 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
   connectionMode,
   deviceInfo,
   boundPinsFromGraph,
+  boundPinNodes = {},
+  pinConflicts = {},
+  onSelectBoundNode,
   isHardwareConnected,
   isIoBusy,
   pinLiveValues,
@@ -714,7 +725,8 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               const { x, y } = getPadCoords(pin);
               const highlighted = isPinHighlighted(pin);
               const isBound = boundPinsFromGraph.has(pin.id);
-              const ringColor = PAD_RING_COLOR[pin.category];
+              const hasConflict = Boolean(pinConflicts[pin.portName]);
+              const ringColor = hasConflict ? '#EF4444' : PAD_RING_COLOR[pin.category];
 
               return (
                 <g
@@ -724,17 +736,21 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                   onMouseLeave={() => setHoveredPinId(null)}
                   className="cursor-pointer"
                 >
-                  <title>{`${pin.portName} (${pin.activeFunction})`}</title>
-                  {highlighted && (
-                    <circle cx={x} cy={y} r="6.0" fill={ringColor} fillOpacity="0.4" />
+                  <title>
+                    {hasConflict
+                      ? `${pin.portName} (${pin.activeFunction}) — CONFLICT: ${pinConflicts[pin.portName]}`
+                      : `${pin.portName} (${pin.activeFunction})`}
+                  </title>
+                  {(highlighted || hasConflict) && (
+                    <circle cx={x} cy={y} r="6.0" fill={ringColor} fillOpacity={hasConflict ? '0.55' : '0.4'} />
                   )}
                   <circle
                     cx={x}
                     cy={y}
                     r="3.8"
                     fill="url(#enigGoldPad)"
-                    stroke={highlighted ? '#FFFFFF' : isBound ? ringColor : '#8A6B1E'}
-                    strokeWidth={highlighted ? 1.35 : isBound ? 1.1 : 0.65}
+                    stroke={hasConflict ? '#DC2626' : highlighted ? '#FFFFFF' : isBound ? ringColor : '#8A6B1E'}
+                    strokeWidth={hasConflict ? 1.5 : highlighted ? 1.35 : isBound ? 1.1 : 0.65}
                   />
                   <circle cx={x} cy={y} r="1.75" fill="#181612" />
                 </g>
@@ -864,13 +880,21 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
           {selectedPin && (() => {
             const isGpioPin = /^P[A-K]\d{1,2}$/.test(selectedPin.portName);
             const hasAdc = selectedPin.alternateFunctions.some((a) => a.category === 'analog');
-            const pwmFn = selectedPin.alternateFunctions.find((a) => /TIM\d+|PWM/i.test(a.name));
+            const pwmFn =
+              selectedPin.alternateFunctions.find(
+                (a) => a.name === selectedPin.activeFunction && /TIM\d+|PWM/i.test(a.name)
+              ) ?? selectedPin.alternateFunctions.find((a) => /TIM\d+|PWM/i.test(a.name));
             const i2cFn = selectedPin.alternateFunctions.find((a) => /I2C\d/i.test(a.name));
             const isSdPin = selectedPin.peripheralGroup === 'SD';
             const liveVal = pinLiveValues[selectedPin.portName];
+            const boundNodes = boundPinNodes[selectedPin.portName] ?? [];
+            const conflictMsg = pinConflicts[selectedPin.portName];
 
-            const parsedTimer = pwmFn?.name.match(/TIM(\d+)/i)?.[1];
+            const pwmSourceStr = `${pwmFn?.name ?? ''} ${pwmFn?.description ?? ''}`;
+            const parsedTimer = pwmSourceStr.match(/TIM(?:ER\s*)?(\d+)/i)?.[1];
+            const parsedChannel = pwmSourceStr.match(/CH(?:ANNEL\s*)?(\d+)/i)?.[1];
             const timerNum = parsedTimer ? Number(parsedTimer) : 1;
+            const channelNum = parsedChannel ? Number(parsedChannel) : 1;
             const parsedBus = i2cFn?.name.match(/I2C(\d)/i)?.[1];
             const i2cBus = parsedBus ? Number(parsedBus) : 1;
 
@@ -894,6 +918,30 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                   </button>
                 </div>
 
+                {/* Real Flow Graph Pin Bindings & Conflict Alerts */}
+                {conflictMsg && (
+                  <div className="px-2 py-1.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[10px] text-[#B91C1C] leading-snug">
+                    {conflictMsg}
+                  </div>
+                )}
+
+                {boundNodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[9.5px] font-medium text-[#6B7280]">Bound blocks:</span>
+                    {boundNodes.map((bn) => (
+                      <button
+                        key={bn.id}
+                        type="button"
+                        onClick={() => onSelectBoundNode?.(bn.id)}
+                        title={`Open ${bn.title} in Block Properties`}
+                        className="px-1.5 py-0.5 rounded bg-[#FEF6D0] hover:bg-[#FCE89F] border border-[#E2C24D] text-[9.5px] font-medium text-[#614A0E] transition-colors"
+                      >
+                        {bn.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* STM32CubeMX Alternate Function Selector */}
                 <div className="space-y-1 max-h-28 overflow-y-auto">
                   {selectedPin.alternateFunctions.map((af) => {
@@ -903,7 +951,8 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                         key={af.name}
                         type="button"
                         onClick={() => {
-                          onUpdatePin(selectedPin.id, af.name, af.category);
+                          const group = af.peripheral as Stm32PinConfig['peripheralGroup'] | undefined;
+                          onUpdatePin(selectedPin.id, af.name, af.category, group);
                         }}
                         className={`w-full text-left px-2 py-1 rounded text-[11px] flex items-center justify-between transition-colors ${
                           active
@@ -1026,11 +1075,12 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                           type="button"
                           disabled={!isHardwareConnected || isIoBusy}
                           onClick={() =>
-                            onWritePwm(selectedPin.portName, timerNum, 1, pwmFreqInput, pwmDutyInput)
+                            onWritePwm(selectedPin.portName, timerNum, channelNum, pwmFreqInput, pwmDutyInput)
                           }
-                          className="flex-1 py-1 rounded bg-[#2B2B2E] hover:bg-[#1F2328] disabled:opacity-45 text-white font-mono text-[10px] font-medium"
+                          title={`Drive TIM${timerNum} CH${channelNum} PWM on ${selectedPin.portName}`}
+                          className="flex-1 py-1 px-1.5 rounded bg-[#2B2B2E] hover:bg-[#1F2328] disabled:opacity-45 text-white font-mono text-[9.5px] font-medium whitespace-nowrap"
                         >
-                          PWM
+                          TIM{timerNum}·CH{channelNum}
                         </button>
                       </div>
                     )}
@@ -1096,7 +1146,7 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {softwareModules.slice(0, 4).map((mod) => (
+                  {softwareModules.map((mod) => (
                     <button
                       key={mod}
                       type="button"

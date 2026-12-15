@@ -10,10 +10,34 @@ import {
   Usb,
   Video,
   Square,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { ConnectionMode, HistogramData, LiveFrameStats } from '../types/studio';
+import {
+  ConnectionMode,
+  FlowEdge,
+  FlowNode,
+  GraphProblem,
+  HistogramData,
+  LiveFrameStats,
+  Stm32PinConfig,
+} from '../types/studio';
+import { BlockPropertiesPanel } from './BlockPropertiesPanel';
+
+export type RightSidebarTab = 'stream' | 'properties';
 
 interface VideoStreamPanelProps {
+  activeTab: RightSidebarTab;
+  onChangeTab: (tab: RightSidebarTab) => void;
+  selectedNode: FlowNode | null;
+  edges: FlowEdge[];
+  pins: Stm32PinConfig[];
+  pinLiveValues: Record<string, string>;
+  problems: GraphProblem[];
+  onUpdateNodeParam: (nodeId: string, key: string, value: string | number | boolean) => void;
+  onToggleSinglePreview: (nodeId: string) => void;
+  onInspectNodeCode: (nodeId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onSelectNode: (nodeId: string | null) => void;
   connectionMode: ConnectionMode;
   isStreamPaused: boolean;
   onTogglePause: () => void;
@@ -83,6 +107,18 @@ const ChannelHistogram: React.FC<{
 };
 
 export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
+  activeTab,
+  onChangeTab,
+  selectedNode,
+  edges,
+  pins,
+  pinLiveValues,
+  problems,
+  onUpdateNodeParam,
+  onToggleSinglePreview,
+  onInspectNodeCode,
+  onDeleteNode,
+  onSelectNode,
   connectionMode,
   isStreamPaused,
   onTogglePause,
@@ -137,23 +173,62 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
 
   return (
     <aside className="w-[356px] shrink-0 h-full bg-[#FBF9F1] border-l border-[#E7E2D6] flex flex-col select-none overflow-hidden">
-      {/* Seamless Scrollable Right Panel matching mockup exactly */}
-      <div className="flex-1 overflow-y-auto px-3.5 pt-3.5 pb-3.5 flex flex-col gap-3">
-        {/* Top Title Header (no harsh border line below, matching mockup) */}
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-[14px] font-semibold text-[#1F2328] tracking-[-0.015em] whitespace-nowrap">
-            USB Debug - Video Stream
-          </h2>
+      {/* Docked Right-Sidebar Tab Header: Tab 1 Video Stream | Tab 2 Block Properties */}
+      <div className="px-2.5 pt-2.5 pb-2 border-b border-[#E7E2D6] bg-[#F6F3E9] flex items-center justify-between gap-1.5 shrink-0">
+        <div className="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAE5D7]">
           <button
             type="button"
-            onClick={onClosePanel}
-            title="Hide Video Stream Panel"
-            className="p-1 rounded hover:bg-[#EFEAE0] text-[#4B5563] hover:text-[#1F2328] transition-colors"
+            onClick={() => onChangeTab('stream')}
+            className={`px-2 py-1.5 rounded-md text-[11.5px] font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+              activeTab === 'stream'
+                ? 'bg-white text-[#1F2328] shadow-xs'
+                : 'text-[#5F6672] hover:text-[#1F2328]'
+            }`}
           >
-            <X className="w-4 h-4" />
+            <Video className="w-3.5 h-3.5 shrink-0" />
+            <span>Video Stream</span>
+            {isConnected && (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isStreamPaused ? 'bg-[#D97706]' : 'bg-[#16A34A]'
+                }`}
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeTab('properties')}
+            className={`px-2 py-1.5 rounded-md text-[11.5px] font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+              activeTab === 'properties'
+                ? 'bg-white text-[#1F2328] shadow-xs'
+                : 'text-[#5F6672] hover:text-[#1F2328]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span>Block Properties</span>
+            {selectedNode && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#C99616] shrink-0" />
+            )}
           </button>
         </div>
+        <button
+          type="button"
+          onClick={onClosePanel}
+          title="Hide Right Dock Sidebar"
+          className="p-1.5 rounded-md hover:bg-[#EAE5D7] text-[#4B5563] hover:text-[#1F2328] transition-colors shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
+      {/* TAB 1: USB Debug - Video Stream (kept mounted when hidden so live USB canvas frames never drop) */}
+      <div
+        className={
+          activeTab === 'stream'
+            ? 'flex-1 overflow-y-auto px-3.5 pt-3 pb-3.5 flex flex-col gap-3'
+            : 'hidden'
+        }
+      >
         {/* Card 1: USB Debug Stream */}
         <div className="bg-white border border-[#E7E2D6] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="text-[13.5px] font-semibold text-[#1F2328]">USB Debug Stream</div>
@@ -499,6 +574,22 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* TAB 2: Docked Block Properties Inspector */}
+      {activeTab === 'properties' && (
+        <BlockPropertiesPanel
+          node={selectedNode}
+          edges={edges}
+          pins={pins}
+          pinLiveValues={pinLiveValues}
+          problems={problems}
+          onUpdateNodeParam={onUpdateNodeParam}
+          onToggleSinglePreview={onToggleSinglePreview}
+          onInspectNodeCode={onInspectNodeCode}
+          onDeleteNode={onDeleteNode}
+          onSelectNode={onSelectNode}
+        />
+      )}
     </aside>
   );
 };

@@ -21,8 +21,6 @@ import {
   Volume2,
   Radio,
   Lightbulb,
-  Code2,
-  X,
   ScanFace,
   PersonStanding,
   Crosshair,
@@ -56,7 +54,7 @@ interface FlowCanvasProps {
   onDropNewNode: (template: NodeTemplate, x: number, y: number) => void;
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string | null) => void;
-  onInspectNodeCode: (nodeId: string) => void;
+  onOpenNodeProperties: (nodeId: string) => void;
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
   connectionMode: ConnectionMode;
@@ -241,7 +239,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   onDropNewNode,
   selectedNodeId,
   onSelectNode,
-  onInspectNodeCode,
+  onOpenNodeProperties,
   liveFrameCanvas,
   frameVersion,
   connectionMode,
@@ -597,133 +595,6 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         </button>
       </div>
 
-      {/* Bottom-Right Floating 1:1 Node Parameter Inspector (only visible when a node is selected) */}
-      {(() => {
-        const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
-        if (!selectedNode) return null;
-
-        const PARAM_SELECT_OPTIONS: Record<string, string[]> = {
-          framesize: ['QQVGA', 'QVGA', 'VGA', 'HQVGA', 'B128X128', 'B64X64'],
-          pixformat: ['RGB565', 'GRAYSCALE'],
-          filter: ['lens_corr', 'histeq', 'gaussian', 'none'],
-          pullMode: ['PULL_DOWN', 'PULL_UP', 'PULL_NONE'],
-          triggerMode: ['momentary', 'toggle'],
-          format: ['JSON', 'TEXT'],
-          mode: ['OUT_PP', 'OUT_OD', 'IN', 'line_segments', 'lines'],
-          spiBus: ['SPI1', 'SPI2', 'SPI4'],
-          engine: ['haar_frontalface', 'haar_eye', 'fomo_face_detection'],
-          direction: ['BOTH', 'A_TO_B', 'B_TO_A'],
-          operation: ['erode', 'dilate', 'open', 'close'],
-          method: ['gaussian', 'median', 'bilateral', 'laplacian', 'cartoon'],
-          cornerDetector: ['CORNER_AGAST', 'CORNER_FAST'],
-          searchMode: ['SEARCH_EX', 'SEARCH_DS'],
-          family: ['TAG36H11', 'TAG25H9', 'TAG16H5', 'TAG36H10', 'ARTOOLKIT'],
-          codeType: ['QRCODE', 'BARCODE', 'DATAMATRIX'],
-          operator: ['>', '>=', '<', '<=', '==', '!='],
-          builtinModel: ['person_detection', 'fomo_face_detection'],
-        };
-
-        const entries = Object.entries(selectedNode.params);
-
-        return (
-          <div
-            data-canvas-ui
-            className="absolute bottom-3 right-3 z-20 w-[256px] bg-white border border-[#D8D1C2] rounded-xl shadow-lg overflow-hidden"
-          >
-            <div className="px-3 py-2 bg-[#FBF9F1] border-b border-[#E7E2D6] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11.5px] font-semibold text-[#1F2328] truncate">
-                  {selectedNode.title}
-                </div>
-                <div className="text-[9.5px] font-mono text-[#6B7280] truncate">
-                  {selectedNode.id} · {selectedNode.type}
-                </div>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onInspectNodeCode(selectedNode.id)}
-                  title="Inspect 1:1 MicroPython lines for this block"
-                  className="px-2 py-1 rounded bg-[#2B2B2E] hover:bg-[#1F2328] text-white text-[10px] font-medium inline-flex items-center gap-1"
-                >
-                  <Code2 className="w-3 h-3" />
-                  <span>1:1 Code</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectNode(null)}
-                  className="p-1 rounded hover:bg-[#EFEAE0] text-[#6B7280]"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-2.5 space-y-2 max-h-[210px] overflow-y-auto text-[11px]">
-              {entries.map(([key, val]) => {
-                const selectOpts = PARAM_SELECT_OPTIONS[key];
-                return (
-                  <div key={key} className="flex items-center justify-between gap-2">
-                    <label className="font-mono text-[10px] text-[#4B5563] shrink-0">{key}</label>
-                    {typeof val === 'boolean' ? (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateNodeParam(selectedNode.id, key, !val)}
-                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold border ${
-                          val
-                            ? 'bg-[#ECFDF4] border-[#86EFAC] text-[#15803D]'
-                            : 'bg-[#F3F4F6] border-[#D1D5DB] text-[#4B5563]'
-                        }`}
-                      >
-                        {val ? 'True' : 'False'}
-                      </button>
-                    ) : selectOpts ? (
-                      <select
-                        value={String(val)}
-                        onChange={(e) => onUpdateNodeParam(selectedNode.id, key, e.target.value)}
-                        className="w-[136px] px-1.5 py-0.5 rounded border border-[#D4D8DF] bg-[#FAFBFD] font-mono text-[10.5px] text-[#1F2328]"
-                      >
-                        {Array.from(new Set(selectOpts)).map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    ) : typeof val === 'number' ? (
-                      <input
-                        type="number"
-                        step="any"
-                        value={val}
-                        onChange={(e) =>
-                          onUpdateNodeParam(selectedNode.id, key, Number(e.target.value))
-                        }
-                        className="w-[136px] px-1.5 py-0.5 rounded border border-[#D4D8DF] bg-[#FAFBFD] font-mono text-[10.5px] text-[#1F2328]"
-                      />
-                    ) : (
-                      <input
-                        type="text"
-                        value={String(val)}
-                        onChange={(e) => onUpdateNodeParam(selectedNode.id, key, e.target.value)}
-                        className="w-[136px] px-1.5 py-0.5 rounded border border-[#D4D8DF] bg-[#FAFBFD] font-mono text-[10.5px] text-[#1F2328]"
-                      />
-                    )}
-                  </div>
-                );
-              })}
-
-              {selectedNode.boundPins && selectedNode.boundPins.length > 0 && (
-                <div className="pt-1.5 border-t border-[#ECE7DC] flex items-center justify-between gap-2">
-                  <span className="text-[9.5px] text-[#6B7280] shrink-0">STM32 Pins</span>
-                  <span className="font-mono text-[9.5px] text-[#1F2328] truncate">
-                    {selectedNode.boundPins.join(', ')}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
       {/* Transformed World Space */}
       <div
         style={{
@@ -831,6 +702,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 };
                 containerRef.current?.setPointerCapture(e.pointerId);
               }}
+              onDoubleClick={(e) => {
+                if ((e.target as HTMLElement).closest('button, input, select')) return;
+                e.stopPropagation();
+                onSelectNode(node.id);
+                onOpenNodeProperties(node.id);
+              }}
               className={`absolute pointer-events-auto rounded-[10px] bg-white border-[1.4px] shadow-[0_2px_6px_rgba(15,23,42,0.05)] transition-shadow ${
                 isSelected ? 'ring-2 ring-[#F3CC38]/70 shadow-md z-10' : 'hover:shadow-sm'
               }`}
@@ -842,6 +719,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   borderBottomColor: theme.border,
                   color: theme.headerText,
                 }}
+                title="Double-click to open Block Properties"
                 className="px-2.5 py-1.5 rounded-t-[8.5px] border-b flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
               >
                 <div className="flex items-center gap-1.5 min-w-0">

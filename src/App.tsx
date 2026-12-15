@@ -9,7 +9,7 @@ import { PinoutPanel } from './components/PinoutPanel';
 import { NodeLibrary } from './components/NodeLibrary';
 import { FlowCanvas } from './components/FlowCanvas';
 import { ConsolePanel } from './components/ConsolePanel';
-import { VideoStreamPanel } from './components/VideoStreamPanel';
+import { RightSidebarTab, VideoStreamPanel } from './components/VideoStreamPanel';
 import { CodeEditorPanel } from './components/CodeEditorPanel';
 import { MlTrainingStudio } from './components/MlTrainingStudio';
 import { AiAssistantPanel } from './components/AiAssistantPanel';
@@ -71,6 +71,7 @@ export default function App() {
     return 'graph';
   });
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>('stream');
   const [showAiPanel, setShowAiPanel] = useState<boolean>(() => {
     const q = new URLSearchParams(window.location.search).get('ai');
     return q === '1' || q === 'true';
@@ -91,7 +92,23 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.pins) && parsed.pins.length > 0) return parsed.pins;
+        if (Array.isArray(parsed.pins) && parsed.pins.length > 0) {
+          const defaultById = new Map(INITIAL_STM32H743_PINS.map((p) => [p.id, p]));
+          return (parsed.pins as Stm32PinConfig[]).map((sp) => {
+            const def = defaultById.get(sp.id);
+            if (!def) return sp;
+            let fn = sp.activeFunction;
+            if (sp.id === 'PD15' && fn === 'PWM_CH4') fn = 'TIM4_CH4';
+            if (sp.id === 'PB13' && fn === 'PWM_CH1') fn = 'TIM1_CH1N';
+            return {
+              ...def,
+              activeFunction: fn,
+              category: sp.category,
+              peripheralGroup: sp.peripheralGroup ?? def.peripheralGroup,
+              calloutVisible: sp.calloutVisible ?? def.calloutVisible,
+            };
+          });
+        }
       }
     } catch {
       // ignore corrupted storage
@@ -264,11 +281,43 @@ export default function App() {
     return s;
   }, [nodes, pins]);
 
-  const boundPinsFromGraph = useMemo(() => {
-    const s = new Set<string>();
-    nodes.forEach((n) => n.boundPins?.forEach((p) => s.add(p)));
-    return s;
+  const { boundPinsFromGraph, boundPinNodes } = useMemo(() => {
+    const set = new Set<string>();
+    const map: Record<string, { id: string; title: string; type: string }[]> = {};
+    nodes.forEach((n) => {
+      const nodePins = new Set<string>(n.boundPins ?? []);
+      if (typeof n.params.pin === 'string' && /^P[A-K]\d{1,2}$/i.test(n.params.pin)) {
+        nodePins.add(n.params.pin.toUpperCase());
+      }
+      nodePins.forEach((pinId) => {
+        set.add(pinId);
+        if (!map[pinId]) map[pinId] = [];
+        map[pinId].push({ id: n.id, title: n.title, type: n.type });
+      });
+    });
+    return { boundPinsFromGraph: set, boundPinNodes: map };
   }, [nodes]);
+
+  const pinConflicts = useMemo(() => {
+    const map: Record<string, string> = {};
+    compilation.problems.forEach((prob) => {
+      if (prob.pinId) {
+        map[prob.pinId] = map[prob.pinId] ? `${map[prob.pinId]} · ${prob.message}` : prob.message;
+      }
+    });
+    return map;
+  }, [compilation.problems]);
+
+  const selectedNode = useMemo(
+    () => (selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) ?? null : null),
+    [nodes, selectedNodeId]
+  );
+
+  const handleOpenNodeProperties = useCallback((nodeId: string) => {
+    setSelectedNodeId(nodeId);
+    setShowRightPanel(true);
+    setRightSidebarTab('properties');
+  }, []);
 
   // === Shared Frame Ingestion Pipeline (OpenMV VCP & USB UVC both pipe real pixels here) ===
   const fpsWindowRef = useRef<{ timestamps: number[]; frameCount: number }>({
@@ -904,7 +953,11 @@ export default function App() {
   const runPeripheralIo = async (label: string, fn: () => Promise<void>) => {
     if (isIoBusy) return;
     setIsIoBusy(true);
+    const prevDeploying = controlsRef.current.isDeploying;
+    controlsRef.current.isDeploying = true;
     try {
+      // Allow any in-flight OpenMV USB poll tick to yield before issuing exclusive peripheral RPC
+      await new Promise((r) => setTimeout(r, 35));
       await fn();
     } catch (err) {
       appendLog(
@@ -913,6 +966,7 @@ export default function App() {
         'error'
       );
     } finally {
+      controlsRef.current.isDeploying = prevDeploying;
       setIsIoBusy(false);
     }
   };
@@ -1122,9 +1176,24 @@ export default function App() {
   };
 
   // === Pinout & Flow Graph Mutations ===
-  const handleUpdatePin = (pinId: string, activeFunction: string, category: PinCategory) => {
+  const handleUpdatePin = (
+    pinId: string,
+    activeFunction: string,
+    category: PinCategory,
+    peripheralGroup?: Stm32PinConfig['peripheralGroup']
+  ) => {
     setPins((prev) =>
-      prev.map((p) => (p.id === pinId ? { ...p, activeFunction, category, calloutVisible: true } : p))
+      prev.map((p) =>
+        p.id === pinId
+          ? {
+              ...p,
+              activeFunction,
+              category,
+              peripheralGroup: category === 'unassigned' ? undefined : peripheralGroup,
+              calloutVisible: category !== 'unassigned',
+            }
+          : p
+      )
     );
     appendLog('system', `Pin ${pinId} configured -> ${activeFunction}.`, 'info');
   };
@@ -1160,7 +1229,15 @@ export default function App() {
 
   const handleUpdateNodeParam = (nodeId: string, key: string, value: string | number | boolean) => {
     setNodes((prev) =>
-      prev.map((n) => (n.id === nodeId ? { ...n, params: { ...n.params, [key]: value } } : n))
+      prev.map((n) => {
+        if (n.id !== nodeId) return n;
+        const nextParams = { ...n.params, [key]: value };
+        let nextBoundPins = n.boundPins;
+        if (key === 'pin' && typeof value === 'string' && /^P[A-K]\d{1,2}$/i.test(value.trim())) {
+          nextBoundPins = [value.trim().toUpperCase()];
+        }
+        return { ...n, params: nextParams, boundPins: nextBoundPins };
+      })
     );
   };
 
@@ -1692,7 +1769,10 @@ export default function App() {
             };
           }
           setIsIoBusy(true);
+          const prevDeploying = controlsRef.current.isDeploying;
+          controlsRef.current.isDeploying = true;
           try {
+            await new Promise((r) => setTimeout(r, 35));
             switch (action.operation) {
               case 'read_gpio': {
                 const pin = action.pin || 'PC13';
@@ -1753,6 +1833,7 @@ export default function App() {
               }
             }
           } finally {
+            controlsRef.current.isDeploying = prevDeploying;
             setIsIoBusy(false);
           }
         }
@@ -1832,6 +1913,9 @@ export default function App() {
           connectionMode={connectionMode}
           deviceInfo={deviceInfo}
           boundPinsFromGraph={boundPinsFromGraph}
+          boundPinNodes={boundPinNodes}
+          pinConflicts={pinConflicts}
+          onSelectBoundNode={handleOpenNodeProperties}
           isHardwareConnected={connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl'}
           isIoBusy={isIoBusy}
           pinLiveValues={pinLiveValues}
@@ -1869,10 +1953,7 @@ export default function App() {
                 onDropNewNode={handleAddNode}
                 selectedNodeId={selectedNodeId}
                 onSelectNode={setSelectedNodeId}
-                onInspectNodeCode={(nodeId) => {
-                  setSelectedNodeId(nodeId);
-                  setViewMode('split');
-                }}
+                onOpenNodeProperties={handleOpenNodeProperties}
                 liveFrameCanvas={rawFrameCanvasRef.current}
                 frameVersion={frameVersion}
                 connectionMode={connectionMode}
@@ -1922,9 +2003,24 @@ export default function App() {
           />
         </main>
 
-        {/* RIGHT PANEL: USB Debug - Video Stream + Real Histogram */}
+        {/* RIGHT PANEL: Docked 2-Tab Sidebar (Tab 1: Video Stream | Tab 2: Block Properties) */}
         {showRightPanel && (
           <VideoStreamPanel
+            activeTab={rightSidebarTab}
+            onChangeTab={setRightSidebarTab}
+            selectedNode={selectedNode}
+            edges={edges}
+            pins={pins}
+            pinLiveValues={pinLiveValues}
+            problems={compilation.problems}
+            onUpdateNodeParam={handleUpdateNodeParam}
+            onToggleSinglePreview={handleToggleSinglePreview}
+            onInspectNodeCode={(nodeId) => {
+              setSelectedNodeId(nodeId);
+              setViewMode('split');
+            }}
+            onDeleteNode={handleDeleteNode}
+            onSelectNode={setSelectedNodeId}
             connectionMode={connectionMode}
             isStreamPaused={isStreamPaused}
             onTogglePause={() => setIsStreamPaused((p) => !p)}
