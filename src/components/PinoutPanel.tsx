@@ -1,7 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, X, Check, RotateCcw, FlipHorizontal2 } from 'lucide-react';
-import { ConnectionMode, DeviceInfo, PinCategory, Stm32PinConfig } from '../types/studio';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, X, Check, RotateCcw, FlipHorizontal2, Monitor, SlidersHorizontal } from 'lucide-react';
+import {
+  ConnectionMode,
+  DeviceInfo,
+  FlowEdge,
+  FlowNode,
+  LiveFrameStats,
+  PinCategory,
+  Stm32PinConfig,
+} from '../types/studio';
 import { HARDWARE_RESOURCES } from '../data/stm32h743Pinout';
+import { renderSt7735DigitalTwin, St7735TwinStatus } from '../hardware/st7735TwinRenderer';
 
 interface PinoutPanelProps {
   pins: Stm32PinConfig[];
@@ -20,6 +29,12 @@ interface PinoutPanelProps {
   onRemoveSoftwareModule: (mod: string) => void;
   connectionMode: ConnectionMode;
   deviceInfo: DeviceInfo;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+  liveFrameCanvas: HTMLCanvasElement | null;
+  frameVersion: number;
+  frameStats: LiveFrameStats;
+  latestReplLine: string;
   boundPinsFromGraph: Set<string>;
   boundPinNodes?: Record<string, { id: string; title: string; type: string }[]>;
   pinConflicts?: Record<string, string>;
@@ -119,7 +134,13 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
   onAddSoftwareModule,
   onRemoveSoftwareModule,
   connectionMode,
-  deviceInfo,
+  deviceInfo: _deviceInfo,
+  nodes,
+  edges,
+  liveFrameCanvas,
+  frameVersion,
+  frameStats,
+  latestReplLine,
   boundPinsFromGraph,
   boundPinNodes = {},
   pinConflicts = {},
@@ -139,8 +160,50 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
   const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [showSwPicker, setShowSwPicker] = useState(false);
+  const [showLcdZoom, setShowLcdZoom] = useState(false);
   const [pwmFreqInput, setPwmFreqInput] = useState<number>(2400);
   const [pwmDutyInput, setPwmDutyInput] = useState<number>(50);
+  const pcbLcdCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const zoomLcdCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [lcdTwinStatus, setLcdTwinStatus] = useState<St7735TwinStatus>({
+    hasLcdNode: false,
+    backlightOn: true,
+    width: 160,
+    height: 80,
+    rotation: 1,
+    streamingCamera: false,
+    summaryText: 'ST7735 160x80',
+    lcdNodeId: null,
+  });
+
+  useEffect(() => {
+    const renderInput = {
+      nodes,
+      edges,
+      liveFrameCanvas,
+      connectionMode,
+      frameStats,
+      pinLiveValues,
+      latestReplLine,
+    };
+    if (pcbLcdCanvasRef.current) {
+      const status = renderSt7735DigitalTwin(pcbLcdCanvasRef.current, renderInput);
+      setLcdTwinStatus(status);
+    }
+    if (showLcdZoom && zoomLcdCanvasRef.current) {
+      renderSt7735DigitalTwin(zoomLcdCanvasRef.current, renderInput);
+    }
+  }, [
+    nodes,
+    edges,
+    liveFrameCanvas,
+    frameVersion,
+    connectionMode,
+    frameStats,
+    pinLiveValues,
+    latestReplLine,
+    showLcdZoom,
+  ]);
 
   const e3IsHigh = pinLiveValues['PE3']?.startsWith('HIGH') ?? false;
 
@@ -243,27 +306,6 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
           </div>
         </div>
 
-        {/* STM32CubeMX Sub-header Lockup */}
-        <div className="flex items-center gap-2.5 pt-0.5">
-          <div className="w-8 h-8 rounded-md bg-white border border-[#E5DFD2] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-            <svg viewBox="0 0 24 24" className="w-5 h-5">
-              <circle cx="9" cy="11" r="4.5" fill="#18A0FB" fillOpacity="0.22" stroke="#0E7CCB" strokeWidth="1.4" />
-              <circle cx="15" cy="9" r="3" fill="#22C55E" fillOpacity="0.25" stroke="#15803D" strokeWidth="1.2" />
-              <text x="12" y="20" textAnchor="middle" className="fill-[#1E3A8A] text-[5.5px] font-mono font-bold">
-                H743
-              </text>
-            </svg>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-semibold text-[#1F2328] leading-tight">
-              Device Pinout &amp; Configuration
-            </div>
-            <div className="text-[10px] text-[#6E6A60] leading-snug mt-0.5">
-              STM32CubeMX Dual-Row Pinout Mode • 2×21 Double Row Header
-            </div>
-          </div>
-        </div>
-
         {/* Exact 1:1.60 Physical Aspect Ratio WeAct Studio STM32H7XX Digital Twin SVG */}
         <div className="relative w-full">
           <svg
@@ -307,12 +349,12 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               strokeWidth="0.65"
             />
 
-            {/* Top-Right SWD + 0.96" TFT Callout (above board, zero crossing) */}
+            {/* Top-Right SWD + 0.96" ST7735 TFT Callout (above board, zero crossing) */}
             <text x="278" y="16" className="fill-[#1F2328] text-[8.5px] font-semibold">
-              0.96&quot; ST7789 TFT
+              0.96&quot; ST7735 TFT
             </text>
             <text x="278" y="26" className="fill-[#5F6672] text-[7.8px] font-mono">
-              [SPI4 · PE11–PE14]
+              [SPI4 · PE10–PE14]
             </text>
             <polyline
               points={`274,19 258,19 258,${pcbY + 60} ${pcbX + pcbW - 36},${pcbY + 60}`}
@@ -529,15 +571,41 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                 strokeWidth="1.2"
               />
 
-              {/* Dark TFT Silkscreen / Glass Body */}
-              <rect
-                x={pcbX + 34}
-                y={pcbY + 44.5}
-                width="84"
-                height="40.5"
-                rx="1.5"
-                fill="#111317"
-              />
+              {/* Real 0.96" ST7735S 160x80 Digital Twin LCD Framebuffer */}
+              <g
+                onClick={() => setShowLcdZoom((v) => !v)}
+                className="cursor-pointer"
+              >
+                <title>
+                  {`0.96" ST7735 Digital Twin (${lcdTwinStatus.summaryText}) — Click to expand 2× LCD preview`}
+                </title>
+                <rect
+                  x={pcbX + 34}
+                  y={pcbY + 44.5}
+                  width="84"
+                  height="40.5"
+                  rx="1.5"
+                  fill="#090B0E"
+                  stroke={lcdTwinStatus.hasLcdNode && lcdTwinStatus.backlightOn ? '#38BDF8' : '#2E3440'}
+                  strokeWidth={lcdTwinStatus.hasLcdNode ? '0.9' : '0.6'}
+                />
+                <foreignObject
+                  x={pcbX + 35}
+                  y={pcbY + 45.5}
+                  width="82"
+                  height="38.5"
+                >
+                  <div className="w-full h-full overflow-hidden rounded-[1px] bg-black">
+                    <canvas
+                      ref={pcbLcdCanvasRef}
+                      width={160}
+                      height={80}
+                      style={{ imageRendering: 'pixelated' }}
+                      className="w-full h-full block"
+                    />
+                  </div>
+                </foreignObject>
+              </g>
 
               {/* Vertical FPC Ribbon Slot Cutout on Right (Exact WeAct V1.0 signature feature) */}
               <rect
@@ -555,30 +623,6 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               </text>
               <text x={pcbX + 137} y={pcbY + 68} textAnchor="middle" className="fill-[#C4C0B5] text-[5px] font-mono">
                 WeAct
-              </text>
-
-              {/* Crisp White Silkscreen / Live Readout inside TFT Area */}
-              <text
-                x={pcbX + 76}
-                y={pcbY + 62}
-                textAnchor="middle"
-                className="fill-[#F1EFE9] text-[10px] font-mono font-semibold tracking-wide"
-              >
-                {connectionMode !== 'disconnected' ? 'OpenMV LIVE' : '0.96" TFT'}
-              </text>
-              <text
-                x={pcbX + 76}
-                y={pcbY + 75.5}
-                textAnchor="middle"
-                className={
-                  connectionMode !== 'disconnected'
-                    ? 'fill-[#4ADE80] text-[8.5px] font-mono font-semibold'
-                    : 'fill-[#F1EFE9] text-[10px] font-mono font-semibold tracking-wide'
-                }
-              >
-                {connectionMode !== 'disconnected'
-                  ? deviceInfo.sensorName.slice(0, 12)
-                  : 'STM32H7XX'}
               </text>
             </g>
 
@@ -875,6 +919,55 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               (41×65.5mm · 2×21 Header)
             </text>
           </svg>
+
+          {/* Expanded 2× (320×160) Onboard 0.96" ST7735S Digital Twin LCD Inspector */}
+          {showLcdZoom && (
+            <div className="mt-1.5 bg-white border border-[#D8D1C2] rounded-lg p-2.5 shadow-md space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Monitor className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
+                  <span className="text-[11px] font-semibold text-[#1F2328] truncate">
+                    0.96&quot; ST7735 Twin (160×80 SPI4)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {lcdTwinStatus.lcdNodeId && onSelectBoundNode && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectBoundNode(lcdTwinStatus.lcdNodeId!)}
+                      title="Edit ST7735 LCD Draw properties"
+                      className="px-1.5 py-0.5 rounded bg-[#FEF6D0] hover:bg-[#FCE89F] border border-[#E2C24D] text-[9.5px] font-semibold text-[#614A0E] inline-flex items-center gap-1"
+                    >
+                      <SlidersHorizontal className="w-2.5 h-2.5" />
+                      <span>Props</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowLcdZoom(false)}
+                    className="p-0.5 rounded hover:bg-[#F3EFE6] text-[#6B7280]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-md overflow-hidden border-2 border-[#1F2328] bg-black aspect-[2/1]">
+                <canvas
+                  ref={zoomLcdCanvasRef}
+                  width={160}
+                  height={80}
+                  style={{ imageRendering: 'pixelated' }}
+                  className="w-full h-full block"
+                />
+              </div>
+              <div className="flex items-center justify-between text-[9.5px] font-mono text-[#5F6672]">
+                <span className="truncate">{lcdTwinStatus.summaryText}</span>
+                <span className={lcdTwinStatus.backlightOn ? 'text-[#15803D]' : 'text-[#9CA3AF]'}>
+                  BL(PE10): {lcdTwinStatus.backlightOn ? 'ON' : 'OFF'}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Interactive STM32CubeMX Pin Alternate-Function + Real Hardware Read/Write Popover */}
           {selectedPin && (() => {
@@ -1241,7 +1334,7 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                   WeAct Studio STM32H743VIT6 — Complete 2×21 Dual-Row Pinout Reference
                 </h3>
                 <p className="text-xs text-[#5F6672]">
-                  41.0mm × 65.5mm (1:1.60) · Cortex-M7 480MHz · 0.96&quot; ST7789 SPI4 · 24-Pin DVP Camera · SDMMC1
+                  41.0mm × 65.5mm (1:1.60) · Cortex-M7 480MHz · 0.96&quot; ST7735 SPI4 · 24-Pin DVP Camera · SDMMC1
                 </p>
               </div>
               <button

@@ -1916,6 +1916,12 @@ export default function App() {
           }
           connectionMode={connectionMode}
           deviceInfo={deviceInfo}
+          nodes={nodes}
+          edges={edges}
+          liveFrameCanvas={rawFrameCanvasRef.current}
+          frameVersion={frameVersion}
+          frameStats={frameStats}
+          latestReplLine={latestReplLine}
           boundPinsFromGraph={boundPinsFromGraph}
           boundPinNodes={boundPinNodes}
           pinConflicts={pinConflicts}

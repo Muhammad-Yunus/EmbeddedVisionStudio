@@ -66,6 +66,8 @@ const PARAM_SELECT_OPTIONS: Record<string, string[]> = {
   builtinModel: ['person_detection', 'fomo_face_detection'],
   outputFormat: ['heatmap', 'movenet', 'fomo_grid', 'ssd_boxes'],
   skeletonPreset: ['upper_body_7', 'full_body_13', 'hand_5', 'coco_17'],
+  textColor: ['yellow', 'white', 'green', 'cyan', 'red', 'orange', 'blue'],
+  bgColor: ['black', 'navy', 'blue', 'white'],
 };
 
 function formatParamLabel(key: string): string {

@@ -1,4 +1,5 @@
 import { FlowEdge, FlowNode, GraphProblem, Stm32PinConfig } from '../types/studio';
+import { resolveLcdRgbTuple } from '../hardware/st7735TwinRenderer';
 
 export interface NodeCodeRange {
   start: number; // 1-indexed inclusive line in main loop
@@ -351,7 +352,9 @@ export function compileFlowGraphToMicroPython(
         if (n.type === 'optical_flow' || n.type === 'apriltag_detector') imports.add('math');
         break;
       case 'lcd_display':
-        imports.add('display');
+        imports.add('image');
+        imports.add('pyb');
+        needsPinHelper = true;
         break;
       case 'sd_card_storage':
       case 'sd_card_mount':
@@ -691,10 +694,24 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'lcd_display': {
-        initChunk.push(`# @init ${node.id} (${node.title} — ${String(node.params.spiBus ?? 'SPI4')})`);
-        initChunk.push(
-          `lcd_${v} = display.SPIDisplay(width=${pyNum(node.params.width, 160)}, height=${pyNum(node.params.height, 80)})`
-        );
+        const w = pyNum(node.params.width, 160);
+        const h = pyNum(node.params.height, 80);
+        const blVal = node.params.backlight === false ? 0 : 1;
+        initChunk.push(`# @init ${node.id} (${node.title} — 0.96" ST7735 ${w}x${h} ${String(node.params.spiBus ?? 'SPI4')})`);
+        initChunk.push(`lcd_bl_${v} = _open_pin("PE10", pyb.Pin.OUT_PP)`);
+        initChunk.push(`lcd_bl_${v}.value(${blVal})`);
+        initChunk.push(`lcd_${v} = None`);
+        initChunk.push(`try:`);
+        initChunk.push(`    import display as _disp_${v}`);
+        initChunk.push(`    lcd_${v} = _disp_${v}.SPIDisplay(width=${w}, height=${h}, bgr=True)`);
+        initChunk.push(`except Exception:`);
+        initChunk.push(`    try:`);
+        initChunk.push(`        import lcd as _lcd_${v}`);
+        initChunk.push(`        _lcd_${v}.init(type=1)`);
+        initChunk.push(`        lcd_${v} = _lcd_${v}`);
+        initChunk.push(`    except Exception as _lcd_err:`);
+        initChunk.push(`        print("ST7735 LCD init skipped:", _lcd_err)`);
+        initChunk.push(`lcd_canvas_${v} = image.Image(${w}, ${h}, image.RGB565)`);
         break;
       }
       case 'mjpeg_recorder': {
@@ -1452,11 +1469,34 @@ export function compileFlowGraphToMicroPython(
         const imgIn = resolveInput(node.id, 'image', 'None');
         const overlayIn = resolveInput(node.id, 'trigger', 'None');
         const imgOut = outVar(node.id, 'frame_out');
+        const customText = typeof node.params.text === 'string' ? node.params.text.trim() : '';
+        const textX = pyNum(node.params.textX, 4);
+        const textY = pyNum(node.params.textY, 4);
+        const [tr, tg, tb] = resolveLcdRgbTuple(node.params.textColor, [255, 255, 0]);
+        const [br, bg, bb] = resolveLcdRgbTuple(node.params.bgColor, [0, 0, 0]);
         body.push(`    ${imgOut} = ${imgIn}`);
-        body.push(`    if ${imgOut} is not None:`);
-        body.push(`        if ${overlayIn} is not None:`);
-        body.push(`            ${imgOut}.draw_string(2, 2, str(${overlayIn})[:26], color=(255, 255, 0))`);
-        body.push(`        lcd_${v}.write(${imgOut})`);
+        body.push(`    if ${imgOut} is None:`);
+        body.push(`        lcd_canvas_${v}.clear()`);
+        if (br !== 0 || bg !== 0 || bb !== 0) {
+          body.push(`        lcd_canvas_${v}.draw_rectangle(0, 0, lcd_canvas_${v}.width(), lcd_canvas_${v}.height(), color=(${br}, ${bg}, ${bb}), fill=True)`);
+        }
+        body.push(`        ${imgOut} = lcd_canvas_${v}`);
+        if (customText) {
+          const textLines = customText.split('\\n').slice(0, 6);
+          textLines.forEach((lineText, idx) => {
+            body.push(
+              `    ${imgOut}.draw_string(${textX}, ${textY + idx * 12}, ${pyStr(lineText)}, color=(${tr}, ${tg}, ${tb}))`
+            );
+          });
+        }
+        body.push(`    if ${overlayIn} is not None:`);
+        const ovrY = customText ? Math.min(66, textY + 14) : 2;
+        body.push(`        ${imgOut}.draw_string(2, ${ovrY}, str(${overlayIn})[:26], color=(255, 255, 0))`);
+        body.push(`    if lcd_${v} is not None:`);
+        body.push(`        if hasattr(lcd_${v}, "write"):`);
+        body.push(`            lcd_${v}.write(${imgOut})`);
+        body.push(`        elif hasattr(lcd_${v}, "display"):`);
+        body.push(`            lcd_${v}.display(${imgOut})`);
         break;
       }
       case 'osd_annotator': {
@@ -1464,13 +1504,15 @@ export function compileFlowGraphToMicroPython(
         const lblIn = resolveInput(node.id, 'label', '""');
         const imgOut = outVar(node.id, 'image');
         body.push(`    ${imgOut} = ${imgIn}`);
-        body.push(`    if ${imgOut} is not None:`);
-        body.push(`        ${imgOut}.draw_string(${pyNum(node.params.x, 4)}, ${pyNum(node.params.y, 4)}, ${pyStr(node.params.prefix ?? 'VAL:')} + str(${lblIn}), color=(255, 255, 0))`);
+        body.push(`    if ${imgOut} is None:`);
+        body.push(`        ${imgOut} = image.Image(160, 80, image.RGB565)`);
+        body.push(`        ${imgOut}.clear()`);
+        body.push(`    ${imgOut}.draw_string(${pyNum(node.params.x, 4)}, ${pyNum(node.params.y, 4)}, ${pyStr(node.params.prefix ?? 'VAL:')} + str(${lblIn}), color=(255, 255, 0))`);
         if (node.params.showFps !== false) {
-          body.push(`        ${imgOut}.draw_string(4, max(0, ${imgOut}.height() - 12), "FPS:%.1f" % clock.fps(), color=(0, 255, 0))`);
+          body.push(`    ${imgOut}.draw_string(4, max(0, ${imgOut}.height() - 12), "FPS:%.1f" % clock.fps(), color=(0, 255, 0))`);
         }
         if (node.params.showCrosshair) {
-          body.push(`        ${imgOut}.draw_cross(${imgOut}.width() // 2, ${imgOut}.height() // 2, color=(255, 255, 255))`);
+          body.push(`    ${imgOut}.draw_cross(${imgOut}.width() // 2, ${imgOut}.height() // 2, color=(255, 255, 255))`);
         }
         break;
       }
