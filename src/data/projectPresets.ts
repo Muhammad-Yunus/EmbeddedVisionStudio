@@ -153,7 +153,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     category: 'AI & Vision',
     description:
       'Sistem akses wajah offline di STM32H743: kamera GRAYSCALE + CLAHE contrast, deteksi wajah HaarCascade, pencocokan descriptor LBP dari database /sd/faces, dan output relay GPIO.',
-    hardwareNotes: 'GRAYSCALE · HaarCascade + LBP (/sd/faces) · ST7789 · GPIO Relay PE13',
+    hardwareNotes: 'GRAYSCALE · HaarCascade + LBP (/sd/faces) · ST7735 · GPIO Relay PD10',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'GRAYSCALE' } },
       { id: 'tone', nodeType: 'color_gamma_corr', params: { gamma: 1.0, contrast: 1.2, brightness: 0.0, adaptiveHistEq: true } },
@@ -161,7 +161,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { id: 'frec', nodeType: 'face_recognition', params: { dbDir: '/sd/faces', subjects: 's1,s2,s3', samplesPerSubject: 5, maxDistance: 5000 } },
       { id: 'osd', nodeType: 'osd_annotator', params: { prefix: 'ID:', x: 4, y: 4, showFps: true, showCrosshair: false } },
       { id: 'cmp', nodeType: 'threshold_comparator', params: { operator: '<', threshold: 4500, hysteresis: 200 } },
-      { id: 'relay', nodeType: 'gpio_pin', params: { pin: 'PE13', mode: 'OUT_PP' } },
+      { id: 'relay', nodeType: 'gpio_pin', params: { pin: 'PD10', mode: 'OUT_PP' } },
       { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
       { id: 'vcp', nodeType: 'usb_vcp_debug', params: { baudRate: 115200, format: 'JSON' } },
     ],
@@ -177,6 +177,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { sourceNodeId: 'osd', sourcePortId: 'image', targetNodeId: 'lcd', targetPortId: 'image' },
       { sourceNodeId: 'frec', sourcePortId: 'identity', targetNodeId: 'vcp', targetPortId: 'data' },
     ],
+    pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
   // 05
@@ -220,7 +221,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
       { id: 'filt', nodeType: 'spatial_filter', params: { method: 'gaussian', kernelSize: 1, unsharp: false } },
-      { id: 'cls', nodeType: 'classification', params: { model: '/sd/mobilenet.tflite', labels: '/sd/labels.txt', minScore: 0.65, scaleMul: 0.0 } },
+      { id: 'cls', nodeType: 'classification', params: { model: '/sd/mobilenet.tflite', labels: '/sd/labels.txt', minScore: 0.65, scaleMul: 0.8 } },
       { id: 'cmp', nodeType: 'threshold_comparator', params: { operator: '>', threshold: 0.75, hysteresis: 0.05 } },
       { id: 'osd', nodeType: 'osd_annotator', params: { prefix: 'CLS:', x: 4, y: 4, showFps: true, showCrosshair: false } },
       { id: 'led', nodeType: 'onboard_led', params: { pin: 'PE3', activeHigh: true } },
@@ -398,14 +399,14 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     category: 'Robotics & Control',
     description:
       'Pelacakan objek warna ruang LAB secara deterministik dengan Median denoising, Multi-ID Centroid Tracker, dan aktuator ejector pneumatik via GPIO output.',
-    hardwareNotes: 'RGB565 · Spatial Median · LAB Blobs · Centroid ID · GPIO Ejector PE13',
+    hardwareNotes: 'RGB565 · Spatial Median · LAB Blobs · Centroid ID · GPIO Ejector PD10',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
       { id: 'filt', nodeType: 'spatial_filter', params: { method: 'median', kernelSize: 1, unsharp: false } },
       { id: 'blob', nodeType: 'blob_detector', params: { labThreshold: '30,100,15,127,15,127', pixelsThreshold: 120, areaThreshold: 120, merge: true } },
       { id: 'tracker', nodeType: 'object_tracker', params: { maxDistPx: 30, maxDisappeared: 10, drawTrails: true } },
       { id: 'logic', nodeType: 'decision_logic', params: { condition: 'len(detections) > 0', minArea: 120, alertOnMatch: true } },
-      { id: 'gpio', nodeType: 'gpio_pin', params: { pin: 'PE13', mode: 'OUT_PP' } },
+      { id: 'gpio', nodeType: 'gpio_pin', params: { pin: 'PD10', mode: 'OUT_PP' } },
       { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
       { id: 'vcp', nodeType: 'usb_vcp_debug', params: { baudRate: 115200, format: 'JSON' } },
     ],
@@ -420,6 +421,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { sourceNodeId: 'tracker', sourcePortId: 'annotated', targetNodeId: 'lcd', targetPortId: 'image' },
       { sourceNodeId: 'logic', sourcePortId: 'vcp_tx', targetNodeId: 'vcp', targetPortId: 'data' },
     ],
+    pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
   // 13
@@ -460,14 +462,14 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     name: 'AGAST/FAST Keypoint Target Lock + SPI Bus',
     category: 'Tracking & Analytics',
     description:
-      'Mengunci objek unik berdasarkan deskriptor sudut AGAST/FAST secara real-time, menyalakan indikator lock melalui Signal Latch, dan mengirim koordinat target ke MCU master lewat SPI4.',
-    hardwareNotes: 'GRAYSCALE · CORNER_AGAST · SPI4 Peripheral · Signal Latch · LED PE3',
+      'Mengunci objek unik berdasarkan deskriptor sudut AGAST/FAST secara real-time, menyalakan indikator lock melalui Signal Latch, dan mengirim koordinat target ke MCU master lewat SPI2.',
+    hardwareNotes: 'GRAYSCALE · CORNER_AGAST · SPI2 Peripheral (PB13-PB15) · Signal Latch · LED PE3',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'GRAYSCALE' } },
       { id: 'kpt', nodeType: 'keypoint_tracker', params: { cornerDetector: 'CORNER_AGAST', threshold: 20, maxKeypoints: 100, matchThreshold: 85 } },
       { id: 'latch', nodeType: 'signal_latch', params: { holdMs: 800 } },
       { id: 'led', nodeType: 'onboard_led', params: { pin: 'PE3', activeHigh: true } },
-      { id: 'spi', nodeType: 'spi_device', params: { bus: 4, baudRate: 12000000 } },
+      { id: 'spi', nodeType: 'spi_device', params: { bus: 2, baudRate: 12000000 } },
       { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
     ],
     edges: [
@@ -477,6 +479,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { sourceNodeId: 'kpt', sourcePortId: 'match', targetNodeId: 'spi', targetPortId: 'tx' },
       { sourceNodeId: 'kpt', sourcePortId: 'annotated', targetNodeId: 'lcd', targetPortId: 'image' },
     ],
+    pinOverrides: [{ pinId: 'PB13', activeFunction: 'SPI2_SCK', category: 'comm' }],
   },
 
   // 15
@@ -487,13 +490,13 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     category: 'Industrial Inspection',
     description:
       'Meluruskan sudut kamera miring dengan 3D Perspective/Rotation Warp lalu mencocokkan komponen fiducial PCB menggunakan Normalized Cross-Correlation (NCC) dari `/sd/template.pgm`.',
-    hardwareNotes: 'GRAYSCALE · rotation_corr 3D · NCC Template (/sd) · GPIO Pass · SD Snapshot',
+    hardwareNotes: 'GRAYSCALE · rotation_corr 3D · NCC Template (/sd) · GPIO Pass PD10 · SD Snapshot',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'GRAYSCALE' } },
       { id: 'warp', nodeType: 'rotation_warp', params: { xRotDeg: 5.0, yRotDeg: 0.0, zRotDeg: 0.0, zoom: 1.05 } },
       { id: 'tpl', nodeType: 'template_matching', params: { templatePath: '/sd/template.pgm', threshold: 0.72, step: 4, searchMode: 'SEARCH_EX' } },
       { id: 'osd', nodeType: 'osd_annotator', params: { prefix: 'FID:', x: 4, y: 4, showFps: true, showCrosshair: true } },
-      { id: 'gpio', nodeType: 'gpio_pin', params: { pin: 'PE13', mode: 'OUT_PP' } },
+      { id: 'gpio', nodeType: 'gpio_pin', params: { pin: 'PD10', mode: 'OUT_PP' } },
       { id: 'sd_img', nodeType: 'sd_card_storage', params: { filepath: '/sd/pcb_ok.jpg', quality: 90 } },
       { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
     ],
@@ -507,6 +510,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { sourceNodeId: 'tpl', sourcePortId: 'found', targetNodeId: 'sd_img', targetPortId: 'trigger' },
       { sourceNodeId: 'osd', sourcePortId: 'image', targetNodeId: 'lcd', targetPortId: 'image' },
     ],
+    pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
   // 16
@@ -611,6 +615,8 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { id: 'ref_img', nodeType: 'image_file_loader', params: { path: '/sd/reference.pgm', copyToFb: false } },
       { id: 'preproc', nodeType: 'image_preprocessor', params: { filter: 'histeq', strength: 1.0, grayscale: false } },
       { id: 'blob', nodeType: 'blob_detector', params: { labThreshold: '30,100,15,127,15,127', pixelsThreshold: 90, areaThreshold: 90, merge: true } },
+      { id: 'ref_edges', nodeType: 'canny_edges', params: { lowThreshold: 40, highThreshold: 90, convertGray: true } },
+      { id: 'ref_save', nodeType: 'sd_card_storage', params: { filepath: '/sd/ref_edges.jpg', quality: 88 } },
       { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
       { id: 'vcp', nodeType: 'usb_vcp_debug', params: { baudRate: 115200, format: 'JSON' } },
       { id: 'sd_csv', nodeType: 'sd_card_mount', params: { mountPoint: '/sd', logCsv: '/sd/replay_stats.csv' } },
@@ -619,7 +625,8 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       { sourceNodeId: 'vid', sourcePortId: 'frame', targetNodeId: 'preproc', targetPortId: 'image' },
       { sourceNodeId: 'preproc', sourcePortId: 'image', targetNodeId: 'blob', targetPortId: 'image' },
       { sourceNodeId: 'blob', sourcePortId: 'annotated', targetNodeId: 'lcd', targetPortId: 'image' },
-      { sourceNodeId: 'ref_img', sourcePortId: 'frame', targetNodeId: 'lcd', targetPortId: 'trigger' },
+      { sourceNodeId: 'ref_img', sourcePortId: 'frame', targetNodeId: 'ref_edges', targetPortId: 'image' },
+      { sourceNodeId: 'ref_edges', sourcePortId: 'edges', targetNodeId: 'ref_save', targetPortId: 'image' },
       { sourceNodeId: 'blob', sourcePortId: 'detections', targetNodeId: 'vcp', targetPortId: 'data' },
       { sourceNodeId: 'blob', sourcePortId: 'detections', targetNodeId: 'sd_csv', targetPortId: 'log_data' },
     ],
@@ -632,20 +639,19 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     name: 'Closed-Loop Sensor Fusion & Analog/Bus Lab',
     category: 'Hardware & Peripherals',
     description:
-      'Bench pengujian peripheral lengkap STM32H743 (tanpa DCMI agar DAC1 PA4 bebas konflik): pembacaan 16-bit ADC1 (PA0) + I2C1 Sensor (PB8/PB7), kontrol PID ke 12-bit DAC1 (PA4) & Servo (PB0), sinkronisasi SPI4, FDCAN, dan SD CSV.',
-    hardwareNotes: 'ADC1 PA0 · I2C1 PB8/PB7 · DAC1 PA4 · Servo PB0 · SPI4 · FDCAN1 · SD CSV',
+      'Bench pengujian peripheral lengkap STM32H743 bebas konflik kamera/LCD: pembacaan 12-bit ADC1 (PA0) + I2C1 Sensor (PB8/PB9), kontrol PID ke 12-bit DAC1_OUT2 (PA5) & Servo (PB0), sinkronisasi SPI2, FDCAN, dan SD CSV.',
+    hardwareNotes: 'ADC1 PA0 · I2C1 PB8/PB9 · DAC1_OUT2 PA5 · Servo PB0 · SPI2 · FDCAN1 · SD CSV',
     nodes: [
-      { id: 'ref_img', nodeType: 'image_file_loader', params: { path: '/sd/bench_bg.pgm', copyToFb: false } },
-      { id: 'adc', nodeType: 'adc_input', params: { pin: 'PA0', resolutionBits: 16 } },
+      { id: 'adc', nodeType: 'adc_input', params: { pin: 'PA0', resolutionBits: 12 } },
       { id: 'i2c', nodeType: 'i2c_sensor', params: { bus: 1, address: '0x3C', freqHz: 400000 } },
       { id: 'btn', nodeType: 'push_button', params: { pin: 'PC13', pullMode: 'PULL_DOWN', triggerMode: 'momentary', debounceMs: 30 } },
       { id: 'timer', nodeType: 'timer_trigger', params: { intervalMs: 500 } },
       { id: 'pid', nodeType: 'pid_controller', params: { kp: 0.5, ki: 0.05, kd: 0.1, setpoint: 1650.0, outLimit: 90.0 } },
       { id: 'cmp', nodeType: 'threshold_comparator', params: { operator: '>', threshold: 2000, hysteresis: 50 } },
-      { id: 'dac', nodeType: 'dac_output', params: { channel: 1, bits: 12 } },
+      { id: 'dac', nodeType: 'dac_output', params: { channel: 2, bits: 12 } },
       { id: 'servo', nodeType: 'servo_controller', params: { pin: 'PB0', timer: 3, channel: 3, minDeg: -90, maxDeg: 90 } },
       { id: 'can', nodeType: 'can_bus', params: { bus: 1, canId: '0x301', baudRate: 500000 } },
-      { id: 'spi', nodeType: 'spi_device', params: { bus: 4, baudRate: 12000000 } },
+      { id: 'spi', nodeType: 'spi_device', params: { bus: 2, baudRate: 12000000 } },
       { id: 'led', nodeType: 'onboard_led', params: { pin: 'PE3', activeHigh: true } },
       { id: 'vcp', nodeType: 'usb_vcp_debug', params: { baudRate: 115200, format: 'JSON' } },
       { id: 'sd_csv', nodeType: 'sd_card_mount', params: { mountPoint: '/sd', logCsv: '/sd/sensor_bench.csv' } },
@@ -663,7 +669,8 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
     pinOverrides: [
       { pinId: 'PB0', activeFunction: 'TIM3_CH3', category: 'system' },
-      { pinId: 'PA4', activeFunction: 'DAC1_OUT1', category: 'analog' },
+      { pinId: 'PA5', activeFunction: 'DAC1_OUT2', category: 'analog' },
+      { pinId: 'PB13', activeFunction: 'SPI2_SCK', category: 'comm' },
     ],
   },
 ];

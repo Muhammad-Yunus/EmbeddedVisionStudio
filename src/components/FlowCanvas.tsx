@@ -36,6 +36,7 @@ import {
   NodeThemeColor,
 } from '../types/studio';
 import { NODE_LIBRARY_CATALOG, NodeTemplate } from '../data/nodeCatalog';
+import { resolveLcdHexColor } from '../hardware/st7735TwinRenderer';
 
 interface FlowCanvasProps {
   nodes: FlowNode[];
@@ -152,13 +153,24 @@ function renderHeaderIcon(type: string) {
 }
 
 interface NodeLivePreviewProps {
+  node: FlowNode;
+  hasUpstreamImage: boolean;
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
   stage?: 'raw' | 'preprocess' | 'detect' | 'display' | 'storage';
   connectionMode: ConnectionMode;
 }
 
+const IMAGE_SOURCE_TYPES = new Set([
+  'camera_input',
+  'video_reader',
+  'frame_grabber',
+  'image_file_loader',
+]);
+
 const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
+  node,
+  hasUpstreamImage,
   liveFrameCanvas,
   frameVersion,
   stage = 'raw',
@@ -176,10 +188,10 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    if (!liveFrameCanvas || connectionMode === 'disconnected' || frameVersion === 0) {
+    const drawPlaceholder = (label: string, accent = '#94A3B8') => {
       ctx.fillStyle = '#181B20';
       ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(w / 2, 0);
@@ -188,28 +200,144 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
       ctx.lineTo(w, h / 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#94A3B8';
+      ctx.fillStyle = accent;
       ctx.font = '500 8.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('AWAITING USB', w / 2, h / 2 + 3);
+      ctx.fillText(label, w / 2, h / 2 + 3);
+    };
+
+    const isSource = IMAGE_SOURCE_TYPES.has(node.type);
+    const hasLiveVideo = Boolean(liveFrameCanvas && connectionMode !== 'disconnected' && frameVersion > 0);
+
+    // Special handling for onboard 0.96" ST7735 LCD Display:
+    // supports standalone canvas text mode even without a camera stream wired!
+    if (node.type === 'lcd_display') {
+      const customText = typeof node.params.text === 'string' ? node.params.text.trim() : '';
+      const bgCss = resolveLcdHexColor(node.params.bgColor, '#090D14');
+      const textCss = resolveLcdHexColor(node.params.textColor, '#FFE033');
+      const backlightOn = node.params.backlight !== false;
+      const rot = ((Math.round(Number(node.params.rotation ?? 1)) % 4) + 4) % 4;
+      const padX = 6;
+      const padY = 5;
+      const innerW = w - padX * 2;
+      const innerH = h - padY * 2;
+
+      ctx.fillStyle = '#111317';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = backlightOn ? bgCss : '#07090D';
+      ctx.fillRect(padX, padY, innerW, innerH);
+
+      if (hasUpstreamImage && hasLiveVideo && liveFrameCanvas) {
+        ctx.save();
+        if (rot === 3) {
+          ctx.translate(padX + innerW, padY + innerH);
+          ctx.scale(-1, -1);
+          ctx.drawImage(liveFrameCanvas, 0, 0, innerW, innerH);
+        } else {
+          ctx.drawImage(liveFrameCanvas, padX, padY, innerW, innerH);
+        }
+        ctx.restore();
+      }
+
+      if (customText) {
+        const textX = Number(node.params.textX ?? 4);
+        const textY = Number(node.params.textY ?? 4);
+        const scaleX = innerW / Math.max(1, Number(node.params.width ?? 160));
+        const scaleY = innerH / Math.max(1, Number(node.params.height ?? 80));
+        ctx.fillStyle = textCss;
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        customText
+          .split('\\n')
+          .slice(0, 5)
+          .forEach((line, idx) => {
+            ctx.fillText(line, padX + textX * scaleX, padY + (textY + idx * 12) * scaleY);
+          });
+      } else if (!hasUpstreamImage) {
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '500 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('ST7735 IDLE', w / 2, h / 2);
+      } else if (!hasLiveVideo) {
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '500 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('AWAITING STREAM', w / 2, h / 2);
+      }
+
+      if (!backlightOn) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+        ctx.fillRect(padX, padY, innerW, innerH);
+      }
+
+      ctx.strokeStyle = '#64748B';
+      ctx.strokeRect(padX - 0.5, padY - 0.5, innerW + 1, innerH + 1);
+      return;
+    }
+
+    // Downstream processing / AI blocks with NO wired upstream image source MUST NOT show camera pixels
+    if (!isSource && !hasUpstreamImage) {
+      drawPlaceholder('NO IMAGE INPUT', '#F59E0B');
+      return;
+    }
+
+    if (!hasLiveVideo || !liveFrameCanvas) {
+      drawPlaceholder('AWAITING STREAM');
       return;
     }
 
     ctx.save();
-    if (stage === 'preprocess') {
-      ctx.filter = 'contrast(1.12) saturate(1.15)';
-    } else if (stage === 'display') {
-      ctx.fillStyle = '#111317';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(liveFrameCanvas, 6, 5, w - 12, h - 10);
-      ctx.strokeStyle = '#64748B';
-      ctx.strokeRect(5.5, 4.5, w - 11, h - 9);
-      ctx.restore();
-      return;
+    if (node.type === 'binary_threshold') {
+      ctx.filter = node.params.invert
+        ? 'grayscale(1) contrast(6) invert(1)'
+        : 'grayscale(1) contrast(6)';
+    } else if (node.type === 'canny_edges') {
+      ctx.filter = 'grayscale(1) contrast(3.2) brightness(0.9)';
+    } else if (node.type === 'image_preprocessor') {
+      ctx.filter = node.params.grayscale ? 'grayscale(1) contrast(1.12)' : 'contrast(1.12) saturate(1.15)';
+    } else if (node.type === 'color_gamma_corr') {
+      const c = Math.max(0.2, Math.min(3, Number(node.params.contrast ?? 1.15)));
+      const b = Math.max(0.3, Math.min(2.5, 1 + Number(node.params.brightness ?? 0)));
+      ctx.filter = `contrast(${c.toFixed(2)}) brightness(${b.toFixed(2)})`;
+    } else if (stage === 'preprocess') {
+      ctx.filter = 'contrast(1.1) saturate(1.1)';
     }
-    ctx.drawImage(liveFrameCanvas, 0, 0, w, h);
+
+    if (node.type === 'rotation_warp') {
+      const zRot = (Number(node.params.zRotDeg ?? 0) * Math.PI) / 180;
+      const zoom = Math.max(0.3, Math.min(3, Number(node.params.zoom ?? 1)));
+      ctx.fillStyle = '#0F131A';
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(w / 2, h / 2);
+      ctx.rotate(zRot);
+      ctx.scale(zoom, zoom);
+      ctx.drawImage(liveFrameCanvas, -w / 2, -h / 2, w, h);
+    } else {
+      ctx.drawImage(liveFrameCanvas, 0, 0, w, h);
+    }
     ctx.restore();
-  }, [liveFrameCanvas, frameVersion, stage, connectionMode]);
+
+    if (node.type === 'osd_annotator') {
+      const prefix = String(node.params.prefix ?? 'VAL:');
+      ctx.fillStyle = '#FFE033';
+      ctx.font = '600 8.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(prefix, Math.min(w - 30, Math.max(3, Number(node.params.x ?? 4))), Math.min(h - 6, Math.max(10, Number(node.params.y ?? 4) + 8)));
+      if (node.params.showCrosshair) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - 7, h / 2);
+        ctx.lineTo(w / 2 + 7, h / 2);
+        ctx.moveTo(w / 2, h / 2 - 7);
+        ctx.lineTo(w / 2, h / 2 + 7);
+        ctx.stroke();
+      }
+    }
+  }, [node, hasUpstreamImage, liveFrameCanvas, frameVersion, stage, connectionMode]);
 
   return (
     <div
@@ -269,6 +397,40 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     x2: number;
     y2: number;
   } | null>(null);
+
+  // Compute which nodes actually receive an upstream image frame along image-typed edges
+  const imageReachableNodeIds = useMemo(() => {
+    const nodeMap = new Map<string, FlowNode>();
+    nodes.forEach((n) => nodeMap.set(n.id, n));
+
+    const reachable = new Set<string>();
+    const queue: string[] = [];
+    for (const n of nodes) {
+      if (IMAGE_SOURCE_TYPES.has(n.type)) {
+        reachable.add(n.id);
+        queue.push(n.id);
+      }
+    }
+
+    while (queue.length > 0) {
+      const currId = queue.shift()!;
+      const currNode = nodeMap.get(currId);
+      if (!currNode) continue;
+
+      for (const edge of edges) {
+        if (edge.sourceNodeId !== currId) continue;
+        const srcPort = currNode.outputs.find((p) => p.id === edge.sourcePortId);
+        const tgtNode = nodeMap.get(edge.targetNodeId);
+        const tgtPort = tgtNode?.inputs.find((p) => p.id === edge.targetPortId);
+        if (srcPort?.dataType === 'image' && tgtPort?.dataType === 'image' && !reachable.has(edge.targetNodeId)) {
+          reachable.add(edge.targetNodeId);
+          queue.push(edge.targetNodeId);
+        }
+      }
+    }
+
+    return reachable;
+  }, [nodes, edges]);
 
   const handleFitView = useCallback(() => {
     const el = containerRef.current;
@@ -653,8 +815,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           const theme = THEME_STYLES[node.theme];
           const isSelected = selectedNodeId === node.id;
           const isDisplayNode = node.type === 'lcd_display';
+          const canRenderImagePreview =
+            Boolean(node.hasPreview) &&
+            (isDisplayNode || node.outputs.some((p) => p.dataType === 'image'));
 
-          const previewToggleRow = node.hasPreview ? (
+          const previewToggleRow = canRenderImagePreview ? (
             <div className="mt-1 pt-1 flex items-center justify-between">
               <span className="text-[9.5px] text-[#5F6672]">Preview</span>
               <button
@@ -770,9 +935,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 {/* Display node places Preview switch above screen bezel matching mockup */}
                 {isDisplayNode && previewToggleRow}
 
-                {/* Live USB Frame Preview */}
-                {showNodePreviews && node.hasPreview && node.previewEnabled !== false && (
+                {/* Live Frame Preview (strictly for image-producing / display blocks) */}
+                {showNodePreviews && canRenderImagePreview && node.previewEnabled !== false && (
                   <NodeLivePreview
+                    node={node}
+                    hasUpstreamImage={imageReachableNodeIds.has(node.id)}
                     liveFrameCanvas={liveFrameCanvas}
                     frameVersion={frameVersion}
                     stage={node.previewStage}
@@ -893,8 +1060,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   )}
                 </div>
 
-                {/* Standard nodes place Preview switch at bottom matching mockup */}
-                {!isDisplayNode && node.type !== 'image_preprocessor' && node.type !== 'sd_card_storage' && previewToggleRow}
+                {/* Standard image-producing nodes place Preview switch at bottom */}
+                {!isDisplayNode && canRenderImagePreview && previewToggleRow}
               </div>
 
               {/* Input Sockets (Left) */}

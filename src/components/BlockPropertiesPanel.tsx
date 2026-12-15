@@ -46,13 +46,13 @@ const THEME_BADGE_STYLES: Record<
 };
 
 const PARAM_SELECT_OPTIONS: Record<string, string[]> = {
+  sensor: ['OV5640', 'OV2640', 'OV7725', 'MT9V034', 'AUTO'],
   framesize: ['QQVGA', 'QVGA', 'VGA', 'HQVGA', 'B128X128', 'B64X64'],
   pixformat: ['RGB565', 'GRAYSCALE'],
   filter: ['lens_corr', 'histeq', 'gaussian', 'none'],
   pullMode: ['PULL_DOWN', 'PULL_UP', 'PULL_NONE'],
   triggerMode: ['momentary', 'toggle'],
   format: ['JSON', 'TEXT'],
-  mode: ['OUT_PP', 'OUT_OD', 'IN', 'line_segments', 'lines'],
   spiBus: ['SPI1', 'SPI2', 'SPI4'],
   engine: ['haar_frontalface', 'haar_eye', 'fomo_face_detection'],
   direction: ['BOTH', 'A_TO_B', 'B_TO_A'],
@@ -64,11 +64,45 @@ const PARAM_SELECT_OPTIONS: Record<string, string[]> = {
   codeType: ['QRCODE', 'BARCODE', 'DATAMATRIX'],
   operator: ['>', '>=', '<', '<=', '==', '!='],
   builtinModel: ['person_detection', 'fomo_face_detection'],
-  outputFormat: ['heatmap', 'movenet', 'fomo_grid', 'ssd_boxes'],
-  skeletonPreset: ['upper_body_7', 'full_body_13', 'hand_5', 'coco_17'],
+  outputFormat: ['movenet_17', 'heatmap'],
+  skeletonPreset: ['coco_17', 'upper_body_7', 'full_body_13', 'hand_5'],
   textColor: ['yellow', 'white', 'green', 'cyan', 'red', 'orange', 'blue'],
   bgColor: ['black', 'navy', 'blue', 'white'],
+  resolutionBits: ['12', '16'],
+  bits: ['8', '12'],
+  rotation: ['0', '1', '2', '3'],
 };
+
+const NODE_SCOPED_SELECT_OPTIONS: Record<string, Record<string, string[]>> = {
+  gpio_pin: {
+    mode: ['OUT_PP', 'OUT_OD', 'IN'],
+  },
+  find_lines: {
+    mode: ['line_segments', 'lines'],
+  },
+  dac_output: {
+    channel: ['2', '1'],
+  },
+  pwm_buzzer: {
+    channel: ['1', '2', '3', '4'],
+  },
+  servo_controller: {
+    channel: ['1', '2', '3', '4'],
+  },
+  uart_serial: {
+    baudRate: ['9600', '57600', '115200', '230400', '921600'],
+  },
+  can_bus: {
+    baudRate: ['125000', '250000', '500000', '1000000'],
+  },
+  usb_vcp_debug: {
+    baudRate: ['115200', '230400', '460800', '921600'],
+  },
+};
+
+function getSelectOptionsForParam(nodeType: string, key: string): string[] | undefined {
+  return NODE_SCOPED_SELECT_OPTIONS[nodeType]?.[key] ?? PARAM_SELECT_OPTIONS[key];
+}
 
 function formatParamLabel(key: string): string {
   return key
@@ -114,6 +148,9 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
 
   const effectiveBoundPins = useMemo(() => {
     if (!node) return [];
+    if (node.type === 'dac_output') {
+      return [Number(node.params.channel) === 1 ? 'PA4' : 'PA5'];
+    }
     const set = new Set<string>(node.boundPins ?? []);
     if (typeof node.params.pin === 'string' && /^P[A-K]\d{1,2}$/i.test(node.params.pin)) {
       set.add(node.params.pin.toUpperCase());
@@ -233,7 +270,7 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
         ) : (
           <div className="space-y-2.5">
             {paramEntries.map(([key, val]) => {
-              const selectOpts = PARAM_SELECT_OPTIONS[key];
+              const selectOpts = getSelectOptionsForParam(node.type, key);
               const isPinParam = key === 'pin' && typeof val === 'string';
 
               return (
@@ -286,12 +323,22 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
                   ) : selectOpts ? (
                     <select
                       value={String(val)}
-                      onChange={(e) => onUpdateNodeParam(node.id, key, e.target.value)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const nextVal = typeof val === 'number' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                        onUpdateNodeParam(node.id, key, nextVal);
+                      }}
                       className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4D8DF] bg-[#FAFBFD] font-mono text-[11px] text-[#1F2328] focus:outline-none focus:border-[#C99616]"
                     >
                       {Array.from(new Set([...selectOpts, String(val)])).map((opt) => (
                         <option key={opt} value={opt}>
-                          {opt}
+                          {node.type === 'dac_output' && key === 'channel'
+                            ? opt === '2'
+                              ? '2 — PA5 (DAC1_OUT2, Free)'
+                              : '1 — PA4 (DAC1_OUT1 / Camera HSYNC)'
+                            : node.type === 'lcd_display' && key === 'rotation'
+                              ? `${opt} (${Number(opt) * 90}°)`
+                              : opt}
                         </option>
                       ))}
                     </select>
@@ -321,8 +368,9 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
         )}
       </div>
 
-      {/* Node Live Preview Switch (for vision blocks) */}
-      {node.hasPreview && (
+      {/* Node Live Preview Switch (strictly for image-producing / display blocks) */}
+      {node.hasPreview &&
+        (node.type === 'lcd_display' || node.outputs.some((p) => p.dataType === 'image')) && (
         <div className="bg-white border border-[#E7E2D6] rounded-xl px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             {node.previewEnabled !== false ? (
