@@ -978,9 +978,15 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     </div>
                   )}
 
-                  {(node.type === 'pose_estimation' || node.type === 'classification' || node.type === 'object_detection') && (
+                  {(node.type === 'pose_estimation' ||
+                    node.type === 'classification' ||
+                    node.type === 'object_detection' ||
+                    node.type === 'semantic_segmentation') && (
                     <div className="text-[9px] font-mono text-[#5F6672] truncate">
                       {String(node.params.model)}
+                      {node.type === 'pose_estimation' && node.params.outputFormat
+                        ? ` · ${String(node.params.outputFormat)}`
+                        : ''}
                     </div>
                   )}
 

@@ -31,6 +31,7 @@ const TFL_BUILTIN_OP = {
   MAX_POOL_2D: 17,
   RESHAPE: 22,
   SOFTMAX: 25,
+  DEQUANTIZE: 114,
 } as const;
 
 const TFL_BUILTIN_OPTIONS = {
@@ -398,6 +399,21 @@ function quantizeAsymmetric(
   return { scale, zeroPoint, min: rMin, max: rMax };
 }
 
+/**
+ * TFLite Micro / CMSIS-NN strict quantization contract for INT8/UINT8 SOFTMAX & LOGISTIC outputs:
+ * output->params.scale MUST equal 1/256 (0.00390625) and zero_point MUST equal -128 (INT8) or 0 (UINT8).
+ */
+function quantizeUnitProbability(
+  dtype: 'int8' | 'uint8'
+): { scale: number; zeroPoint: number; min: number; max: number } {
+  return {
+    scale: 1 / 256,
+    zeroPoint: dtype === 'int8' ? -128 : 0,
+    min: 0,
+    max: 255 / 256,
+  };
+}
+
 function pruneKernelByMagnitude(
   values: Float32Array,
   sparsity: number
@@ -540,6 +556,7 @@ interface IrTensor {
 
 interface IrOperator {
   builtinCode: number;
+  version?: number;
   inputs: number[];
   outputs: number[];
   optionsType: number;
@@ -556,13 +573,15 @@ function serializeTfliteGraph(
 ): Uint8Array {
   const fb = new FlatBufferBuilder(32768);
 
-  // Deduplicate operator codes
-  const uniqueCodes: number[] = [];
-  const codeToIndex = new Map<number, number>();
+  // Deduplicate operator codes by (builtinCode, version) per TFLite Schema v3
+  const uniqueCodes: Array<{ code: number; version: number }> = [];
+  const codeToIndex = new Map<string, number>();
   for (const op of operators) {
-    if (!codeToIndex.has(op.builtinCode)) {
-      codeToIndex.set(op.builtinCode, uniqueCodes.length);
-      uniqueCodes.push(op.builtinCode);
+    const version = op.version ?? 1;
+    const key = `${op.builtinCode}:${version}`;
+    if (!codeToIndex.has(key)) {
+      codeToIndex.set(key, uniqueCodes.length);
+      uniqueCodes.push({ code: op.builtinCode, version });
     }
   }
 
@@ -577,12 +596,12 @@ function serializeTfliteGraph(
   }
   const buffersVec = fb.createOffsetVector(bufferOffsets);
 
-  // 2. Build OperatorCodes
+  // 2. Build OperatorCodes with exact per-op schema versions for TFLM CMSIS-NN
   const opCodeOffsets: number[] = [];
-  for (const code of uniqueCodes) {
+  for (const { code, version } of uniqueCodes) {
     fb.startTable(4);
     fb.addFieldInt8(0, code <= 127 ? code : 127, 0); // deprecated_builtin_code
-    fb.addFieldInt32(2, 1, 1); // version
+    fb.addFieldInt32(2, version, 1); // version (default 1 in schema)
     fb.addFieldInt32(3, code, 0); // builtin_code
     opCodeOffsets.push(fb.endTable());
   }
@@ -669,8 +688,9 @@ function serializeTfliteGraph(
       optsOff = fb.endTable();
     }
 
+    const opKey = `${op.builtinCode}:${op.version ?? 1}`;
     fb.startTable(6);
-    fb.addFieldUint32(0, codeToIndex.get(op.builtinCode) ?? 0, 0);
+    fb.addFieldUint32(0, codeToIndex.get(opKey) ?? 0, 0);
     fb.addFieldOffset(1, inVec);
     fb.addFieldOffset(2, outVec);
     if (optsOff) {
@@ -817,10 +837,10 @@ export function estimateStm32PreTrainingBudget(
   // Stage 2: DW3x3 s=2 + PW1x1 (S/4)
   const s2 = Math.ceil(s1 / 2);
   const mac2 = s2 * s2 * c1 * 9 + s2 * s2 * c2 * c1;
-  // Stage 3: DW3x3 s=2 + PW1x1 (S/8)
-  const s3 = Math.ceil(s2 / 2);
+  // Stage 3: DW3x3 (s=1 for semantic segmentation S/4, s=2 for S/8) + PW1x1
+  const s3 = task === 'semantic_segmentation' ? s2 : Math.ceil(s2 / 2);
   const mac3 = s3 * s3 * c2 * 9 + s3 * s3 * c3 * c2;
-  // Stage 4: DW3x3 s=1 + PW1x1 (S/8)
+  // Stage 4: DW3x3 s=1 + PW1x1
   const mac4 = s3 * s3 * c3 * 9 + s3 * s3 * c4 * c3;
   // Head
   const macHead =
@@ -842,7 +862,9 @@ export function estimateStm32PreTrainingBudget(
   const actBytes = quantization === 'int8_cmsis_nn' ? 1 : 4;
   const peakPairBytes = Math.max(
     S * S * C0 * actBytes + s1 * s1 * c1 * actBytes,
-    s1 * s1 * c1 * actBytes + s2 * s2 * c2 * actBytes
+    s1 * s1 * c1 * actBytes + s2 * s2 * c2 * actBytes,
+    s2 * s2 * c2 * actBytes + s3 * s3 * c3 * actBytes,
+    s3 * s3 * c3 * actBytes + s3 * s3 * c4 * actBytes
   );
   const im2colBytes = quantization === 'int8_cmsis_nn' ? 2 * 9 * c3 * 2 : 0;
   const arenaBytes = peakPairBytes + im2colBytes + 12288; // TFLM runtime overhead
@@ -1097,10 +1119,29 @@ export async function optimizeAndCompileForStm32H7(params: {
           const b16 = new Uint16Array(biasData.length);
           for (let i = 0; i < biasData.length; i++) b16[i] = float32ToFloat16(biasData[i]);
 
-          weightTensorIdx = tensors.length;
+          const w16Idx = tensors.length;
           tensors.push({ name: `${layer.name}/kernel_fp16`, shape: tflKernelShape, type: TFL_TENSOR_TYPE.FLOAT16, bufferIndex: pushBuffer(w16) });
-          biasTensorIdx = tensors.length;
+          weightTensorIdx = tensors.length;
+          tensors.push({ name: `${layer.name}/kernel_dequant`, shape: tflKernelShape, type: TFL_TENSOR_TYPE.FLOAT32, bufferIndex: 0 });
+          operators.push({
+            builtinCode: TFL_BUILTIN_OP.DEQUANTIZE,
+            version: 2,
+            inputs: [w16Idx],
+            outputs: [weightTensorIdx],
+            optionsType: TFL_BUILTIN_OPTIONS.NONE,
+          });
+
+          const b16Idx = tensors.length;
           tensors.push({ name: `${layer.name}/bias_fp16`, shape: [cOut], type: TFL_TENSOR_TYPE.FLOAT16, bufferIndex: pushBuffer(b16) });
+          biasTensorIdx = tensors.length;
+          tensors.push({ name: `${layer.name}/bias_dequant`, shape: [cOut], type: TFL_TENSOR_TYPE.FLOAT32, bufferIndex: 0 });
+          operators.push({
+            builtinCode: TFL_BUILTIN_OP.DEQUANTIZE,
+            version: 2,
+            inputs: [b16Idx],
+            outputs: [biasTensorIdx],
+            optionsType: TFL_BUILTIN_OPTIONS.NONE,
+          });
 
           if (recordSimWeights) {
             const simK = new Float32Array(pruned.length);
@@ -1132,6 +1173,7 @@ export async function optimizeAndCompileForStm32H7(params: {
 
         operators.push({
           builtinCode: isDepthwise ? TFL_BUILTIN_OP.DEPTHWISE_CONV_2D : TFL_BUILTIN_OP.CONV_2D,
+          version: isInt8 ? 3 : 1,
           inputs: [prevTensorIdx, weightTensorIdx, biasTensorIdx],
           outputs: [outTensorIdx],
           optionsType: isDepthwise ? TFL_BUILTIN_OPTIONS.DepthwiseConv2DOptions : TFL_BUILTIN_OPTIONS.Conv2DOptions,
@@ -1179,22 +1221,23 @@ export async function optimizeAndCompileForStm32H7(params: {
         prevShape = outShape;
         prevScale = outQuant ? outQuant.scale : 1.0;
 
-        // If layer has sigmoid/softmax activation on Conv2D (FOMO / Pose head), append op
+        // If layer has sigmoid/softmax activation on Conv2D (FOMO / Segmentation / Pose head), append op
         const actName = String(cfg.activation ?? '').toLowerCase();
         if (actName === 'softmax' || actName === 'sigmoid') {
           const postIdx = tensors.length;
-          const postQuant = isInt8 ? quantizeAsymmetric(0, 1, optConfig.inputDtype) : null;
+          const postQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
           tensors.push({
             name: `${layer.name}/${actName}`,
             shape: outShape,
             type: actDtypeCode,
             bufferIndex: 0,
             quant: postQuant
-              ? { min: [0], max: [1], scale: [postQuant.scale], zeroPoint: [postQuant.zeroPoint] }
+              ? { min: [postQuant.min], max: [postQuant.max], scale: [postQuant.scale], zeroPoint: [postQuant.zeroPoint] }
               : undefined,
           });
           operators.push({
             builtinCode: actName === 'softmax' ? TFL_BUILTIN_OP.SOFTMAX : TFL_BUILTIN_OP.LOGISTIC,
+            version: isInt8 ? 2 : 1,
             inputs: [prevTensorIdx],
             outputs: [postIdx],
             optionsType: actName === 'softmax' ? TFL_BUILTIN_OPTIONS.SoftmaxOptions : TFL_BUILTIN_OPTIONS.NONE,
@@ -1237,6 +1280,7 @@ export async function optimizeAndCompileForStm32H7(params: {
         });
         operators.push({
           builtinCode: isMax ? TFL_BUILTIN_OP.MAX_POOL_2D : TFL_BUILTIN_OP.AVERAGE_POOL_2D,
+          version: isInt8 ? 2 : 1,
           inputs: [prevTensorIdx],
           outputs: [outIdx],
           optionsType: TFL_BUILTIN_OPTIONS.Pool2DOptions,
@@ -1326,7 +1370,7 @@ export async function optimizeAndCompileForStm32H7(params: {
       } else if (cls === 'Softmax' || cls === 'Activation') {
         const cfg = layer.getConfig() as Record<string, unknown>;
         const isSoftmax = cls === 'Softmax' || String(cfg.activation ?? '').toLowerCase() === 'softmax';
-        const probQuant = isInt8 ? quantizeAsymmetric(0, 1, optConfig.inputDtype) : null;
+        const probQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
         const probIdx = tensors.length;
         tensors.push({
           name: `${layer.name}/output`,
@@ -1334,11 +1378,12 @@ export async function optimizeAndCompileForStm32H7(params: {
           type: actDtypeCode,
           bufferIndex: 0,
           quant: probQuant
-            ? { min: [0], max: [1], scale: [probQuant.scale], zeroPoint: [probQuant.zeroPoint] }
+            ? { min: [probQuant.min], max: [probQuant.max], scale: [probQuant.scale], zeroPoint: [probQuant.zeroPoint] }
             : undefined,
         });
         operators.push({
           builtinCode: isSoftmax ? TFL_BUILTIN_OP.SOFTMAX : TFL_BUILTIN_OP.LOGISTIC,
+          version: isInt8 ? 2 : 1,
           inputs: [prevTensorIdx],
           outputs: [probIdx],
           optionsType: isSoftmax ? TFL_BUILTIN_OPTIONS.SoftmaxOptions : TFL_BUILTIN_OPTIONS.NONE,
@@ -1427,10 +1472,29 @@ export async function optimizeAndCompileForStm32H7(params: {
           const b16 = new Uint16Array(biasData.length);
           for (let i = 0; i < biasData.length; i++) b16[i] = float32ToFloat16(biasData[i]);
 
-          weightTensorIdx = tensors.length;
+          const w16Idx = tensors.length;
           tensors.push({ name: `${layer.name}/weights_fp16`, shape: [outUnits, inUnits], type: TFL_TENSOR_TYPE.FLOAT16, bufferIndex: pushBuffer(w16) });
-          biasTensorIdx = tensors.length;
+          weightTensorIdx = tensors.length;
+          tensors.push({ name: `${layer.name}/weights_dequant`, shape: [outUnits, inUnits], type: TFL_TENSOR_TYPE.FLOAT32, bufferIndex: 0 });
+          operators.push({
+            builtinCode: TFL_BUILTIN_OP.DEQUANTIZE,
+            version: 2,
+            inputs: [w16Idx],
+            outputs: [weightTensorIdx],
+            optionsType: TFL_BUILTIN_OPTIONS.NONE,
+          });
+
+          const b16Idx = tensors.length;
           tensors.push({ name: `${layer.name}/bias_fp16`, shape: [outUnits], type: TFL_TENSOR_TYPE.FLOAT16, bufferIndex: pushBuffer(b16) });
+          biasTensorIdx = tensors.length;
+          tensors.push({ name: `${layer.name}/bias_dequant`, shape: [outUnits], type: TFL_TENSOR_TYPE.FLOAT32, bufferIndex: 0 });
+          operators.push({
+            builtinCode: TFL_BUILTIN_OP.DEQUANTIZE,
+            version: 2,
+            inputs: [b16Idx],
+            outputs: [biasTensorIdx],
+            optionsType: TFL_BUILTIN_OPTIONS.NONE,
+          });
 
           if (recordSimWeights) {
             const simK = new Float32Array(pruned.length);
@@ -1461,6 +1525,7 @@ export async function optimizeAndCompileForStm32H7(params: {
         });
         operators.push({
           builtinCode: TFL_BUILTIN_OP.FULLY_CONNECTED,
+          version: isInt8 ? 4 : 1,
           inputs: [prevTensorIdx, weightTensorIdx, biasTensorIdx],
           outputs: [fcOutIdx],
           optionsType: TFL_BUILTIN_OPTIONS.FullyConnectedOptions,
@@ -1492,18 +1557,19 @@ export async function optimizeAndCompileForStm32H7(params: {
         const actName = String(cfg.activation ?? '').toLowerCase();
         if (actName === 'softmax' || actName === 'sigmoid') {
           const probIdx = tensors.length;
-          const probQuant = isInt8 ? quantizeAsymmetric(0, 1, optConfig.inputDtype) : null;
+          const probQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
           tensors.push({
             name: `${layer.name}/${actName}`,
             shape: [1, outUnits],
             type: actDtypeCode,
             bufferIndex: 0,
             quant: probQuant
-              ? { min: [0], max: [1], scale: [probQuant.scale], zeroPoint: [probQuant.zeroPoint] }
+              ? { min: [probQuant.min], max: [probQuant.max], scale: [probQuant.scale], zeroPoint: [probQuant.zeroPoint] }
               : undefined,
           });
           operators.push({
             builtinCode: actName === 'softmax' ? TFL_BUILTIN_OP.SOFTMAX : TFL_BUILTIN_OP.LOGISTIC,
+            version: isInt8 ? 2 : 1,
             inputs: [prevTensorIdx],
             outputs: [probIdx],
             optionsType: actName === 'softmax' ? TFL_BUILTIN_OPTIONS.SoftmaxOptions : TFL_BUILTIN_OPTIONS.NONE,
@@ -1613,7 +1679,7 @@ export async function optimizeAndCompileForStm32H7(params: {
   };
 
   const labelsText =
-    task === 'object_detection'
+    task === 'object_detection' || task === 'semantic_segmentation'
       ? ['background', ...labels].join('\n') + '\n'
       : labels.join('\n') + '\n';
 
@@ -1626,6 +1692,7 @@ export async function optimizeAndCompileForStm32H7(params: {
     task,
     inputSize: impulse.inputSize,
     colorMode: impulse.colorMode,
+    skeletonPreset: task === 'pose_estimation' ? impulse.skeletonPreset : undefined,
     verifiedHeader,
     profile,
     simulatedQuantWeights: optBuild.simulatedWeights,

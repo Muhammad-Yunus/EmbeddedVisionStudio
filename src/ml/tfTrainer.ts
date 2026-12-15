@@ -62,13 +62,16 @@ export function mediaToNormalizedTensor4D(
 // ============================================================================
 function buildBackbone(
   input: tf.SymbolicTensor,
-  alpha: number
+  alpha: number,
+  preserveStride4 = false
 ): tf.SymbolicTensor {
   const ch = (base: number) => Math.max(8, Math.round(base * alpha));
   const c1 = ch(16);
   const c2 = ch(32);
   const c3 = ch(64);
   const c4 = ch(96);
+
+  const posBias = () => tf.initializers.constant({ value: 0.05 });
 
   // Stage 1: Conv2D 3x3 stride 2 (S -> S/2) — CMSIS-NN arm_convolve_wrapper_s8
   let x = tf.layers
@@ -79,19 +82,21 @@ function buildBackbone(
       strides: 2,
       padding: 'same',
       activation: 'relu6',
-      kernelInitializer: 'heNormal',
+      kernelInitializer: 'glorotUniform',
+      biasInitializer: posBias(),
     })
     .apply(input) as tf.SymbolicTensor;
 
-  // Stage 2: Depthwise 3x3 s=2 + Pointwise 1x1 (S/2 -> S/4) — arm_depthwise_conv_s8_opt + arm_convolve_1x1_s8_fast
+  // Stage 2: Depthwise 3x3 s=2 (linear spatial filter) + Pointwise 1x1 ReLU6 (S/2 -> S/4)
+  // Using linear DW + ReLU6 PW prevents dying-ReLU6 collapse on compact alpha=0.25/0.35 STM32H7 networks
   x = tf.layers
     .depthwiseConv2d({
       name: 'dw_block1',
       kernelSize: 3,
       strides: 2,
       padding: 'same',
-      activation: 'relu6',
-      depthwiseInitializer: 'heNormal',
+      activation: 'linear',
+      depthwiseInitializer: 'glorotUniform',
     })
     .apply(x) as tf.SymbolicTensor;
   x = tf.layers
@@ -102,19 +107,20 @@ function buildBackbone(
       strides: 1,
       padding: 'same',
       activation: 'relu6',
-      kernelInitializer: 'heNormal',
+      kernelInitializer: 'glorotUniform',
+      biasInitializer: posBias(),
     })
     .apply(x) as tf.SymbolicTensor;
 
-  // Stage 3: Depthwise 3x3 s=2 + Pointwise 1x1 (S/4 -> S/8)
+  // Stage 3: Depthwise 3x3 (s=1 for S/4 semantic segmentation, s=2 for S/8 cls/FOMO/pose) + Pointwise 1x1
   x = tf.layers
     .depthwiseConv2d({
       name: 'dw_block2',
       kernelSize: 3,
-      strides: 2,
+      strides: preserveStride4 ? 1 : 2,
       padding: 'same',
-      activation: 'relu6',
-      depthwiseInitializer: 'heNormal',
+      activation: 'linear',
+      depthwiseInitializer: 'glorotUniform',
     })
     .apply(x) as tf.SymbolicTensor;
   x = tf.layers
@@ -125,19 +131,20 @@ function buildBackbone(
       strides: 1,
       padding: 'same',
       activation: 'relu6',
-      kernelInitializer: 'heNormal',
+      kernelInitializer: 'glorotUniform',
+      biasInitializer: posBias(),
     })
     .apply(x) as tf.SymbolicTensor;
 
-  // Stage 4: Depthwise 3x3 s=1 + Pointwise 1x1 (Feature refinement at S/8)
+  // Stage 4: Depthwise 3x3 s=1 + Pointwise 1x1 (Feature refinement at S/4 or S/8)
   x = tf.layers
     .depthwiseConv2d({
       name: 'dw_block3',
       kernelSize: 3,
       strides: 1,
       padding: 'same',
-      activation: 'relu6',
-      depthwiseInitializer: 'heNormal',
+      activation: 'linear',
+      depthwiseInitializer: 'glorotUniform',
     })
     .apply(x) as tf.SymbolicTensor;
   x = tf.layers
@@ -148,7 +155,8 @@ function buildBackbone(
       strides: 1,
       padding: 'same',
       activation: 'relu6',
-      kernelInitializer: 'heNormal',
+      kernelInitializer: 'glorotUniform',
+      biasInitializer: posBias(),
     })
     .apply(x) as tf.SymbolicTensor;
 
@@ -162,7 +170,7 @@ export function buildTaskModel(
 ): tf.LayersModel {
   const channels = impulse.colorMode === 'RGB' ? 3 : 1;
   const input = tf.input({ shape: [impulse.inputSize, impulse.inputSize, channels], name: 'input_image' });
-  const features = buildBackbone(input, impulse.alpha);
+  const features = buildBackbone(input, impulse.alpha, task === 'semantic_segmentation');
 
   if (task === 'classification') {
     let x = tf.layers.globalAveragePooling2d({ name: 'global_avg_pool' }).apply(features) as tf.SymbolicTensor;
@@ -218,6 +226,45 @@ export function buildTaskModel(
     model.compile({
       optimizer: tf.train.adam(impulse.learningRate),
       loss: fomoLoss,
+      metrics: ['accuracy'],
+    });
+    return model;
+  }
+
+  if (task === 'semantic_segmentation') {
+    // STM32H743 FCN-Micro Semantic Segmentation: S/4 x S/4 x (numClasses + 1) dense pixel mask
+    // Matches OpenMV net.segment(img) natively using 100% CMSIS-NN CONV_2D + DEPTHWISE_CONV_2D + SOFTMAX
+    const segChannels = numClassesOrKeypoints + 1; // channel 0 = background
+    const logits = tf.layers
+      .conv2d({
+        name: 'seg_logits',
+        filters: segChannels,
+        kernelSize: 1,
+        strides: 1,
+        padding: 'same',
+        activation: 'linear',
+      })
+      .apply(features) as tf.SymbolicTensor;
+    const out = tf.layers.softmax({ name: 'seg_softmax', axis: -1 }).apply(logits) as tf.SymbolicTensor;
+
+    const model = tf.model({ inputs: input, outputs: out, name: 'stm32h7_fcn_micro_seg' });
+    const fgWeight = Math.max(1.5, Math.min(8, impulse.fomoObjectWeight * 0.35));
+
+    const segLoss = (yTrue: tf.Tensor, yPred: tf.Tensor): tf.Tensor => {
+      return tf.tidy(() => {
+        const eps = 1e-6;
+        const clipped = yPred.clipByValue(eps, 1 - eps);
+        const bgMask = yTrue.slice([0, 0, 0, 0], [-1, -1, -1, 1]);
+        const fgMask = tf.sub(1, bgMask);
+        const weights = bgMask.add(fgMask.mul(fgWeight));
+        const ce = yTrue.mul(clipped.log()).neg().sum(-1, true);
+        return ce.mul(weights).mean();
+      });
+    };
+
+    model.compile({
+      optimizer: tf.train.adam(impulse.learningRate),
+      loss: segLoss,
       metrics: ['accuracy'],
     });
     return model;
@@ -289,6 +336,75 @@ function buildFomoTargetArray(
     arr[offset + classIdx + 1] = 1;
   }
   return arr;
+}
+
+export function buildSegmentationTargetArray(
+  sample: DatasetSample,
+  numClasses: number,
+  gridSize: number,
+  flipped: boolean
+): Float32Array {
+  const numChannels = numClasses + 1;
+  const arr = new Float32Array(gridSize * gridSize * numChannels);
+  const srcMask = sample.maskGrid ?? [];
+  const srcSize = sample.maskSize ?? Math.round(Math.sqrt(srcMask.length));
+
+  for (let r = 0; r < gridSize; r++) {
+    for (let c = 0; c < gridSize; c++) {
+      let cls = 0;
+      if (srcSize > 0 && srcMask.length >= srcSize * srcSize) {
+        const sr = Math.min(srcSize - 1, Math.floor(((r + 0.5) / gridSize) * srcSize));
+        const mappedC = Math.min(srcSize - 1, Math.floor(((c + 0.5) / gridSize) * srcSize));
+        const sc = flipped ? srcSize - 1 - mappedC : mappedC;
+        const raw = srcMask[sr * srcSize + sc] ?? 0;
+        cls = raw >= 0 && raw < numChannels ? raw : 0;
+      }
+      arr[(r * gridSize + c) * numChannels + cls] = 1;
+    }
+  }
+  return arr;
+}
+
+export function decodeSegmentationGrid(
+  probs: Float32Array,
+  gridSize: number,
+  classes: ClassLabel[],
+  minConfidence = 0.45
+): {
+  classIndices: Uint8Array;
+  classCoverage: Array<{ classId: string; name: string; color: string; pct: number }>;
+} {
+  const numChannels = classes.length + 1;
+  const totalCells = gridSize * gridSize;
+  const classIndices = new Uint8Array(totalCells);
+  const counts = new Array<number>(classes.length).fill(0);
+
+  for (let i = 0; i < totalCells; i++) {
+    const base = i * numChannels;
+    const bgProb = probs[base] ?? 0;
+    let bestCls = 0;
+    let bestProb = bgProb;
+    for (let k = 1; k < numChannels; k++) {
+      const p = probs[base + k] ?? 0;
+      if (p >= minConfidence && p > bestProb) {
+        bestProb = p;
+        bestCls = k;
+      }
+    }
+    classIndices[i] = bestCls;
+    if (bestCls > 0) {
+      counts[bestCls - 1] += 1;
+    }
+  }
+
+  const classCoverage = classes.map((c, idx) => ({
+    classId: c.id,
+    name: c.name,
+    color: c.color,
+    pct: totalCells > 0 ? (counts[idx] / totalCells) * 100 : 0,
+  }));
+
+  return { classIndices, classCoverage };
 }
 
 function buildPoseHeatmapArray(
@@ -482,6 +598,9 @@ export async function prepareTrainingTensors(
   const valid = samples.filter((s) => {
     if (task === 'classification') return Boolean(s.classId && classes.some((c) => c.id === s.classId));
     if (task === 'object_detection') return Boolean(s.boxes && s.boxes.length > 0);
+    if (task === 'semantic_segmentation') {
+      return Boolean(s.maskGrid && s.maskGrid.length > 0 && s.maskGrid.some((v) => v > 0));
+    }
     return Boolean(s.keypoints && s.keypoints.some((k) => k.visible));
   });
 
@@ -500,7 +619,10 @@ export async function prepareTrainingTensors(
   const valSamples = shuffled.slice(0, valCount);
   const trainSamples = shuffled.slice(valCount);
 
-  const gridSize = Math.ceil(impulse.inputSize / 8);
+  const gridSize =
+    task === 'semantic_segmentation'
+      ? Math.ceil(impulse.inputSize / 4)
+      : Math.ceil(impulse.inputSize / 8);
   const preset = SKELETON_PRESETS[impulse.skeletonPreset];
 
   const encodeSet = async (list: DatasetSample[], augment: boolean) => {
@@ -530,6 +652,9 @@ export async function prepareTrainingTensors(
         } else if (task === 'object_detection') {
           const grid = buildFomoTargetArray(s, classes, gridSize, v.flip);
           yList.push(tf.tensor4d(grid, [1, gridSize, gridSize, classes.length + 1]));
+        } else if (task === 'semantic_segmentation') {
+          const maskOneHot = buildSegmentationTargetArray(s, classes.length, gridSize, v.flip);
+          yList.push(tf.tensor4d(maskOneHot, [1, gridSize, gridSize, classes.length + 1]));
         } else {
           const hm = buildPoseHeatmapArray(s, preset.keypoints.length, gridSize, v.flip, preset.flipPairs);
           yList.push(tf.tensor4d(hm, [1, gridSize, gridSize, preset.keypoints.length]));
@@ -653,6 +778,73 @@ export async function evaluateTrainedModel(
       truePositives: tp,
       falsePositives: fp,
       falseNegatives: fn,
+    };
+  }
+
+  if (task === 'semantic_segmentation') {
+    const segGrid = Math.ceil(impulse.inputSize / 4);
+    const numChannels = classes.length + 1;
+    const perSampleLen = segGrid * segGrid * numChannels;
+    const intersection = new Array<number>(numChannels).fill(0);
+    const union = new Array<number>(numChannels).fill(0);
+    const gtCounts = new Array<number>(numChannels).fill(0);
+    let totalPixels = 0;
+    let correctPixels = 0;
+
+    for (let i = 0; i < n; i++) {
+      const slice = predData.subarray(i * perSampleLen, (i + 1) * perSampleLen);
+      const { classIndices } = decodeSegmentationGrid(slice, segGrid, classes, 0.4);
+      const gtOneHot = buildSegmentationTargetArray(valSamples[i], classes.length, segGrid, false);
+
+      for (let cell = 0; cell < segGrid * segGrid; cell++) {
+        let gtCls = 0;
+        for (let k = 0; k < numChannels; k++) {
+          if (gtOneHot[cell * numChannels + k] > 0.5) {
+            gtCls = k;
+            break;
+          }
+        }
+        const predCls = classIndices[cell];
+        totalPixels += 1;
+        gtCounts[gtCls] += 1;
+        if (predCls === gtCls) {
+          correctPixels += 1;
+          intersection[gtCls] += 1;
+          union[gtCls] += 1;
+        } else {
+          union[gtCls] += 1;
+          union[predCls] += 1;
+        }
+      }
+    }
+
+    const perClassIoU = classes.map((c, idx) => {
+      const ch = idx + 1;
+      const iou = union[ch] > 0 ? intersection[ch] / union[ch] : 0;
+      return {
+        classId: c.id,
+        name: c.name,
+        color: c.color,
+        iou,
+        pixels: gtCounts[ch],
+      };
+    });
+
+    const activeClasses = perClassIoU.filter((c) => c.pixels > 0 || union[classes.findIndex((cl) => cl.id === c.classId) + 1] > 0);
+    const meanIoU =
+      activeClasses.length > 0
+        ? activeClasses.reduce((acc, c) => acc + c.iou, 0) / activeClasses.length
+        : 0;
+    const pixelAccuracy = totalPixels > 0 ? correctPixels / totalPixels : 0;
+
+    return {
+      task,
+      validationSamples: n,
+      primaryMetricName: 'Mean IoU (mIoU)',
+      primaryMetricValue: meanIoU,
+      meanIoU,
+      pixelAccuracy,
+      perClassIoU,
     };
   }
 
@@ -862,6 +1054,18 @@ export async function runLiveInference(params: {
   if (task === 'object_detection') {
     const detections = decodeFomoGrid(data, gridSize, classes, minConfidence);
     return { task: 'object_detection', gridSize, detections, inferenceMs };
+  }
+
+  if (task === 'semantic_segmentation') {
+    const segGrid = Math.ceil(impulse.inputSize / 4);
+    const { classIndices, classCoverage } = decodeSegmentationGrid(data, segGrid, classes, minConfidence);
+    return {
+      task: 'semantic_segmentation',
+      gridSize: segGrid,
+      classIndices,
+      classCoverage,
+      inferenceMs,
+    };
   }
 
   const preset = SKELETON_PRESETS[impulse.skeletonPreset];

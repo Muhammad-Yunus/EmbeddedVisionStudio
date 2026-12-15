@@ -24,6 +24,9 @@ import {
   ShieldCheck,
   Video,
   VideoOff,
+  Grid3X3,
+  Eraser,
+  Paintbrush,
 } from 'lucide-react';
 import {
   BoundingBox,
@@ -195,16 +198,22 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       { id: 'det_1', name: 'Object 1', color: CLASS_PALETTE[0] },
       { id: 'det_2', name: 'Object 2', color: CLASS_PALETTE[1] },
     ],
+    semantic_segmentation: [
+      { id: 'seg_1', name: 'Target Region', color: CLASS_PALETTE[1] },
+      { id: 'seg_2', name: 'Obstacle', color: CLASS_PALETTE[2] },
+    ],
     pose_estimation: [],
   });
   const [activeClassByTask, setActiveClassByTask] = useState<Record<MlTaskType, string>>({
     classification: 'cls_1',
     object_detection: 'det_1',
+    semantic_segmentation: 'seg_1',
     pose_estimation: '',
   });
   const [samplesByTask, setSamplesByTask] = useState<Record<MlTaskType, DatasetSample[]>>({
     classification: [],
     object_detection: [],
+    semantic_segmentation: [],
     pose_estimation: [],
   });
 
@@ -240,10 +249,13 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
 
   const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
 
-  // Interactive Annotation States (Detection BBox drag & Pose Keypoint click)
+  // Interactive Annotation States (Detection BBox drag, Segmentation Mask Brush & Pose Keypoint click)
   const annotatorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [boxDrag, setBoxDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [activeKeypointIdx, setActiveKeypointIdx] = useState<number>(0);
+  const [segBrushRadius, setSegBrushRadius] = useState<number>(2);
+  const [segEraser, setSegEraser] = useState<boolean>(false);
+  const isPaintingMaskRef = useRef<boolean>(false);
 
   // Webcam Capture State (Dataset Step & Live Test Step)
   const [webcamActive, setWebcamActive] = useState(false);
@@ -389,6 +401,8 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         source,
         classId: task === 'classification' ? targetClassId ?? activeClassId : undefined,
         boxes: task === 'object_detection' ? [] : undefined,
+        maskGrid: task === 'semantic_segmentation' ? new Array<number>(32 * 32).fill(0) : undefined,
+        maskSize: task === 'semantic_segmentation' ? 32 : undefined,
         keypoints: task === 'pose_estimation' ? [] : undefined,
       };
       setSamples((prev) => [...prev, next]);
@@ -397,7 +411,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         setActiveKeypointIdx(0);
       }
     },
-    [task, activeClassId]
+    [task, activeClassId, setSamples]
   );
 
   const captureFromWebcamNow = useCallback(
@@ -481,7 +495,9 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           ? 'cls_stm32h7.tflite'
           : nextTask === 'object_detection'
             ? 'fomo_stm32h7.tflite'
-            : 'pose_stm32h7.tflite',
+            : nextTask === 'semantic_segmentation'
+              ? 'seg_stm32h7.tflite'
+              : 'pose_stm32h7.tflite',
     }));
   };
 
@@ -500,13 +516,26 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
 
   const handleDeleteClass = (id: string) => {
     if (classes.length <= 1) return;
+    const removedIdx = classes.findIndex((c) => c.id === id);
     setClasses((prev) => prev.filter((c) => c.id !== id));
     setSamples((prev) =>
       prev
         .filter((s) => (task === 'classification' ? s.classId !== id : true))
-        .map((s) =>
-          s.boxes ? { ...s, boxes: s.boxes.filter((b) => b.classId !== id) } : s
-        )
+        .map((s) => {
+          if (s.boxes) {
+            return { ...s, boxes: s.boxes.filter((b) => b.classId !== id) };
+          }
+          if (task === 'semantic_segmentation' && s.maskGrid && removedIdx >= 0) {
+            const removedCh = removedIdx + 1;
+            return {
+              ...s,
+              maskGrid: s.maskGrid.map((v) =>
+                v === removedCh ? 0 : v > removedCh ? v - 1 : v
+              ),
+            };
+          }
+          return s;
+        })
     );
     if (activeClassId === id) {
       const remaining = classes.find((c) => c.id !== id);
@@ -604,6 +633,38 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           ctx.strokeRect(x, y, w, h);
           ctx.setLineDash([]);
         }
+      } else if (task === 'semantic_segmentation') {
+        const maskSize = selectedSample.maskSize ?? 32;
+        const mask = selectedSample.maskGrid ?? [];
+        const cellW = cw / maskSize;
+        const cellH = ch / maskSize;
+
+        // Draw painted pixel segmentation classes as crisp translucent overlay
+        for (let r = 0; r < maskSize; r++) {
+          for (let c = 0; c < maskSize; c++) {
+            const clsVal = mask[r * maskSize + c] ?? 0;
+            if (clsVal <= 0) continue;
+            const cls = classes[clsVal - 1];
+            if (!cls) continue;
+            ctx.fillStyle = `${cls.color}88`;
+            ctx.fillRect(c * cellW, r * cellH, cellW + 0.6, cellH + 0.6);
+          }
+        }
+
+        // Subtle FCN output grid guide (S/4)
+        const fcnGrid = Math.ceil(impulse.inputSize / 4);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = 1;
+        for (let i = 1; i < fcnGrid; i++) {
+          const gx = (i / fcnGrid) * cw;
+          const gy = (i / fcnGrid) * ch;
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, ch);
+          ctx.moveTo(0, gy);
+          ctx.lineTo(cw, gy);
+          ctx.stroke();
+        }
       } else if (task === 'pose_estimation') {
         const preset = SKELETON_PRESETS[impulse.skeletonPreset];
         const kpMap = new Map<number, KeypointPoint>();
@@ -655,12 +716,49 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     };
   };
 
+  const paintSegmentationMaskAt = useCallback(
+    (normX: number, normY: number) => {
+      if (!selectedSample) return;
+      const classIdx = classes.findIndex((c) => c.id === activeClassId);
+      const paintVal = segEraser ? 0 : classIdx >= 0 ? classIdx + 1 : 1;
+      const maskSize = selectedSample.maskSize ?? 32;
+      const centerC = Math.floor(normX * maskSize);
+      const centerR = Math.floor(normY * maskSize);
+      const radius = Math.max(1, segBrushRadius);
+
+      setSamples((prev) =>
+        prev.map((s) => {
+          if (s.id !== selectedSample.id) return s;
+          const nextMask =
+            s.maskGrid && s.maskGrid.length === maskSize * maskSize
+              ? [...s.maskGrid]
+              : new Array<number>(maskSize * maskSize).fill(0);
+          for (let dr = -radius + 1; dr <= radius - 1; dr++) {
+            for (let dc = -radius + 1; dc <= radius - 1; dc++) {
+              if (dr * dr + dc * dc > (radius - 0.35) * (radius - 0.35)) continue;
+              const nr = centerR + dr;
+              const nc = centerC + dc;
+              if (nr < 0 || nr >= maskSize || nc < 0 || nc >= maskSize) continue;
+              nextMask[nr * maskSize + nc] = paintVal;
+            }
+          }
+          return { ...s, maskGrid: nextMask, maskSize };
+        })
+      );
+    },
+    [selectedSample, classes, activeClassId, segEraser, segBrushRadius, setSamples]
+  );
+
   const handleAnnotatorPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!selectedSample) return;
     const pos = getNormalizedCanvasPos(e);
     if (task === 'object_detection') {
       setBoxDrag({ x0: pos.x, y0: pos.y, x1: pos.x, y1: pos.y });
       e.currentTarget.setPointerCapture(e.pointerId);
+    } else if (task === 'semantic_segmentation') {
+      isPaintingMaskRef.current = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      paintSegmentationMaskAt(pos.x, pos.y);
     } else if (task === 'pose_estimation') {
       const preset = SKELETON_PRESETS[impulse.skeletonPreset];
       const clampedIdx = Math.min(activeKeypointIdx, preset.keypoints.length - 1);
@@ -681,12 +779,19 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
   };
 
   const handleAnnotatorPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!boxDrag || task !== 'object_detection') return;
     const pos = getNormalizedCanvasPos(e);
-    setBoxDrag((prev) => (prev ? { ...prev, x1: pos.x, y1: pos.y } : null));
+    if (task === 'object_detection' && boxDrag) {
+      setBoxDrag((prev) => (prev ? { ...prev, x1: pos.x, y1: pos.y } : null));
+    } else if (task === 'semantic_segmentation' && isPaintingMaskRef.current) {
+      paintSegmentationMaskAt(pos.x, pos.y);
+    }
   };
 
   const handleAnnotatorPointerUp = () => {
+    if (task === 'semantic_segmentation') {
+      isPaintingMaskRef.current = false;
+      return;
+    }
     if (!boxDrag || !selectedSample || task !== 'object_detection') return;
     const x = Math.min(boxDrag.x0, boxDrag.x1);
     const y = Math.min(boxDrag.y0, boxDrag.y1);
@@ -717,6 +822,9 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     if (task === 'object_detection') {
       return samples.filter((s) => (s.boxes?.length ?? 0) > 0).length;
     }
+    if (task === 'semantic_segmentation') {
+      return samples.filter((s) => (s.maskGrid?.some((v) => v > 0) ?? false)).length;
+    }
     return samples.filter((s) => (s.keypoints?.some((k) => k.visible) ?? false)).length;
   }, [samples, classes, task]);
 
@@ -738,7 +846,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     const numOut =
       task === 'pose_estimation'
         ? preset.keypoints.length
-        : task === 'object_detection'
+        : task === 'object_detection' || task === 'semantic_segmentation'
           ? classes.length + 1
           : classes.length;
     return estimateStm32PreTrainingBudget(task, impulse, numOut, optConfig.quantization);
@@ -955,6 +1063,20 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           ctx.fillStyle = '#FFFFFF';
           ctx.fillText(txt, x + 4, Math.max(12, y - 4));
         }
+      } else if (pred.task === 'semantic_segmentation') {
+        const g = pred.gridSize;
+        const cellW = cw / g;
+        const cellH = ch / g;
+        for (let r = 0; r < g; r++) {
+          for (let c = 0; c < g; c++) {
+            const clsIdx = pred.classIndices[r * g + c];
+            if (clsIdx <= 0) continue;
+            const cls = classes[clsIdx - 1];
+            if (!cls) continue;
+            ctx.fillStyle = `${cls.color}88`;
+            ctx.fillRect(c * cellW, r * cellH, cellW + 0.6, cellH + 0.6);
+          }
+        }
       } else if (pred.task === 'pose_estimation') {
         const preset = SKELETON_PRESETS[impulse.skeletonPreset];
         ctx.strokeStyle = '#F3CC38';
@@ -980,7 +1102,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         }
       }
     },
-    [impulse.skeletonPreset, testMinConf]
+    [impulse.skeletonPreset, testMinConf, classes]
   );
 
   // Live inference loop when in Step 4
@@ -1101,6 +1223,19 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           >
             <Crosshair className="w-3.5 h-3.5" />
             <span>Object Detection (FOMO)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchTask('semantic_segmentation')}
+            className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+              task === 'semantic_segmentation'
+                ? 'bg-[#2B2B2E] text-white border-[#2B2B2E]'
+                : 'bg-white text-[#374151] border-[#DCD6C8] hover:bg-[#FEF6D0]'
+            }`}
+          >
+            <Grid3X3 className="w-3.5 h-3.5" />
+            <span>Semantic Segmentation</span>
           </button>
 
           <button
@@ -1375,10 +1510,10 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
               </div>
             )}
 
-            {/* TASK B & C: OBJECT DETECTION (FOMO) & POSE ESTIMATION INTERACTIVE LABELING */}
-            {(task === 'object_detection' || task === 'pose_estimation') && (
+            {/* TASK B, C & D: OBJECT DETECTION (FOMO), SEMANTIC SEGMENTATION & POSE ESTIMATION INTERACTIVE LABELING */}
+            {(task === 'object_detection' || task === 'semantic_segmentation' || task === 'pose_estimation') && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                {/* Left Column: Capture + Labels / Skeleton Queue */}
+                {/* Left Column: Capture + Labels / Brush / Skeleton Queue */}
                 <div className="lg:col-span-4 space-y-3">
                   <div className="bg-white border border-[#E6E0D2] rounded-xl p-3 space-y-2.5">
                     <div className="text-[12.5px] font-bold text-[#1F2328]">
@@ -1416,11 +1551,11 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                     </div>
                   </div>
 
-                  {task === 'object_detection' ? (
+                  {task === 'object_detection' || task === 'semantic_segmentation' ? (
                     <div className="bg-white border border-[#E6E0D2] rounded-xl p-3 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[12px] font-bold text-[#1F2328]">
-                          2. Active Object Class
+                          {task === 'object_detection' ? '2. Active Object Class' : '2. Mask Brush & Classes'}
                         </span>
                         <button
                           type="button"
@@ -1430,19 +1565,69 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                           <Plus className="w-3 h-3" /> Add Label
                         </button>
                       </div>
+
+                      {task === 'semantic_segmentation' && (
+                        <div className="space-y-2 pb-2 border-b border-[#ECE7DC]">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSegEraser(false)}
+                              className={`flex-1 px-2 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1 ${
+                                !segEraser
+                                  ? 'bg-[#2B2B2E] text-white border-[#2B2B2E]'
+                                  : 'bg-[#FAFBFD] text-[#4B5563] border-[#DCD6C8]'
+                              }`}
+                            >
+                              <Paintbrush className="w-3 h-3" /> Paint Class
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSegEraser(true)}
+                              className={`flex-1 px-2 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1 ${
+                                segEraser
+                                  ? 'bg-[#2B2B2E] text-white border-[#2B2B2E]'
+                                  : 'bg-[#FAFBFD] text-[#4B5563] border-[#DCD6C8]'
+                              }`}
+                            >
+                              <Eraser className="w-3 h-3" /> Eraser (BG)
+                            </button>
+                          </div>
+                          <label className="block space-y-1 text-[11px]">
+                            <div className="flex justify-between">
+                              <span className="text-[#5F6672]">Brush Radius</span>
+                              <span className="font-mono font-semibold text-[#1F2328]">{segBrushRadius} cells</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1}
+                              max={5}
+                              value={segBrushRadius}
+                              onChange={(e) => setSegBrushRadius(Number(e.target.value))}
+                              className="w-full accent-[#2B2B2E]"
+                            />
+                          </label>
+                        </div>
+                      )}
+
                       <div className="space-y-1.5">
-                        {classes.map((cls) => (
+                        {classes.map((cls, idx) => (
                           <div
                             key={cls.id}
-                            onClick={() => setActiveClassId(cls.id)}
+                            onClick={() => {
+                              setActiveClassId(cls.id);
+                              if (task === 'semantic_segmentation') setSegEraser(false);
+                            }}
                             className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
-                              activeClassId === cls.id
+                              activeClassId === cls.id && !segEraser
                                 ? 'bg-[#FEF6D0] border-[#D9B126]'
                                 : 'bg-[#FAFBFD] border-[#ECE7DC]'
                             }`}
                           >
                             <div className="flex items-center gap-2 flex-1 min-w-0">
                               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cls.color }} />
+                              {task === 'semantic_segmentation' && (
+                                <span className="font-mono text-[10px] text-[#6B7280] shrink-0">#{idx + 1}</span>
+                              )}
                               <input
                                 type="text"
                                 value={cls.name}
@@ -1521,10 +1706,20 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                     </div>
                     <div className="grid grid-cols-4 gap-1.5 max-h-[170px] overflow-y-auto">
                       {samples.map((s) => {
+                        const paintedCells = s.maskGrid ? s.maskGrid.filter((v) => v > 0).length : 0;
+                        const maskTotal = s.maskGrid?.length || 1024;
                         const count =
                           task === 'object_detection'
                             ? s.boxes?.length ?? 0
-                            : s.keypoints?.filter((k) => k.visible).length ?? 0;
+                            : task === 'semantic_segmentation'
+                              ? paintedCells
+                              : s.keypoints?.filter((k) => k.visible).length ?? 0;
+                        const badgeLabel =
+                          task === 'semantic_segmentation'
+                            ? paintedCells > 0
+                              ? `${Math.max(1, Math.round((paintedCells / maskTotal) * 100))}%`
+                              : '0%'
+                            : String(count);
                         const active = selectedSample?.id === s.id;
                         return (
                           <button
@@ -1544,7 +1739,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                                 count > 0 ? 'bg-[#16A34A] text-white' : 'bg-black/65 text-[#F3CC38]'
                               }`}
                             >
-                              {count}
+                              {badgeLabel}
                             </span>
                           </button>
                         );
@@ -1560,12 +1755,16 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                       <div className="text-[13px] font-bold text-[#1F2328]">
                         {task === 'object_detection'
                           ? 'Interactive FOMO Bounding-Box Annotator'
-                          : 'Interactive Skeleton Keypoint Annotator'}
+                          : task === 'semantic_segmentation'
+                            ? 'Interactive Pixel Mask Brush Annotator (FCN-Micro S/4)'
+                            : 'Interactive Skeleton Keypoint Annotator'}
                       </div>
                       <div className="text-[11px] text-[#6B7280]">
                         {task === 'object_detection'
                           ? 'Click and drag across an object to draw a box. FOMO trains directly on object centroids over the S/8 spatial grid.'
-                          : `Click on the image to place keypoint #${activeKeypointIdx} (${SKELETON_PRESETS[impulse.skeletonPreset].keypoints[activeKeypointIdx] ?? 'Done'}).`}
+                          : task === 'semantic_segmentation'
+                            ? `Drag across the image to paint ${segEraser ? 'Background (Eraser)' : classes.find((c) => c.id === activeClassId)?.name ?? 'Target'} pixels. Trains an STM32H7-native S/4 dense segmentation mask matching OpenMV net.segment().`
+                            : `Click on the image to place keypoint #${activeKeypointIdx} (${SKELETON_PRESETS[impulse.skeletonPreset].keypoints[activeKeypointIdx] ?? 'Done'}).`}
                       </div>
                     </div>
                     <button
@@ -1586,7 +1785,8 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                       onPointerDown={handleAnnotatorPointerDown}
                       onPointerMove={handleAnnotatorPointerMove}
                       onPointerUp={handleAnnotatorPointerUp}
-                      className="w-full max-h-[420px] object-contain cursor-crosshair select-none"
+                      onPointerLeave={handleAnnotatorPointerUp}
+                      className="w-full max-h-[420px] object-contain cursor-crosshair select-none touch-none"
                     />
                   </div>
 
@@ -1621,6 +1821,24 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                               </span>
                             );
                           })}
+                        {task === 'semantic_segmentation' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sz = selectedSample.maskSize ?? 32;
+                              setSamples((prev) =>
+                                prev.map((s) =>
+                                  s.id === selectedSample.id
+                                    ? { ...s, maskGrid: new Array<number>(sz * sz).fill(0) }
+                                    : s
+                                )
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded border border-[#DCD6C8] text-[11px] text-[#4B5563] hover:bg-[#F5F2EB]"
+                          >
+                            Clear Mask on Frame
+                          </button>
+                        )}
                         {task === 'pose_estimation' && (
                           <button
                             type="button"
@@ -2000,6 +2218,43 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                           {((evaluation.f1Score ?? 0) * 100).toFixed(1)}%
                         </div>
                       </div>
+                    </div>
+                  )}
+
+                  {evaluation.task === 'semantic_segmentation' && (
+                    <div className="space-y-2.5 font-mono text-[11.5px]">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="p-2.5 rounded-lg bg-[#ECFDF4] border border-[#A7F3D0]">
+                          <div className="text-[10px] text-[#166534]">Mean IoU (mIoU)</div>
+                          <div className="text-[16px] font-bold text-[#166534]">
+                            {((evaluation.meanIoU ?? 0) * 100).toFixed(1)}%
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-[#FBF9F1] border border-[#ECE7DC]">
+                          <div className="text-[10px] text-[#6B7280]">Pixel Accuracy</div>
+                          <div className="text-[16px] font-bold text-[#1F2328]">
+                            {((evaluation.pixelAccuracy ?? 0) * 100).toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+                      {evaluation.perClassIoU && evaluation.perClassIoU.length > 0 && (
+                        <div className="space-y-1">
+                          {evaluation.perClassIoU.map((c) => (
+                            <div
+                              key={c.classId}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFBFD] border border-[#ECE7DC] flex items-center justify-between"
+                            >
+                              <span className="inline-flex items-center gap-2 font-semibold text-[#1F2328]">
+                                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.color }} />
+                                {c.name}
+                              </span>
+                              <span className="text-[#4B5563]">
+                                IoU {(c.iou * 100).toFixed(1)}% ({c.pixels} cells)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2538,6 +2793,34 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                       </div>
                     ))
                   )}
+                </div>
+              ) : livePrediction.task === 'semantic_segmentation' ? (
+                <div className="space-y-2.5">
+                  <div className="text-[11.5px] text-[#5F6672] font-mono">
+                    FCN-Micro Grid {livePrediction.gridSize}×{livePrediction.gridSize} (OpenMV net.segment)
+                  </div>
+                  {livePrediction.classCoverage.map((c) => (
+                    <div key={c.classId} className="space-y-1">
+                      <div className="flex justify-between text-[12px]">
+                        <span className="inline-flex items-center gap-2 font-semibold text-[#1F2328]">
+                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.color }} />
+                          {c.name}
+                        </span>
+                        <span className="font-mono font-bold text-[#1F2328]">
+                          {c.pct.toFixed(1)}% area
+                        </span>
+                      </div>
+                      <div className="h-3.5 rounded-md bg-[#F3EFE6] overflow-hidden">
+                        <div
+                          className="h-full rounded-md transition-all duration-100"
+                          style={{
+                            width: `${Math.max(1, c.pct)}%`,
+                            backgroundColor: c.color,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <div className="space-y-1.5 max-h-[340px] overflow-y-auto">

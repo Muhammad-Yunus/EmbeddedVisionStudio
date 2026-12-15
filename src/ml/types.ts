@@ -1,6 +1,10 @@
-export type MlTaskType = 'classification' | 'object_detection' | 'pose_estimation';
+export type MlTaskType =
+  | 'classification'
+  | 'object_detection'
+  | 'semantic_segmentation'
+  | 'pose_estimation';
 
-export type SkeletonPresetId = 'upper_body_7' | 'full_body_13' | 'hand_5';
+export type SkeletonPresetId = 'upper_body_7' | 'full_body_13' | 'hand_5' | 'coco_17';
 
 export interface SkeletonPreset {
   id: SkeletonPresetId;
@@ -87,6 +91,57 @@ export const SKELETON_PRESETS: Record<SkeletonPresetId, SkeletonPreset> = {
     ],
     flipPairs: [],
   },
+  coco_17: {
+    id: 'coco_17',
+    name: 'COCO Body (17 Keypoints)',
+    keypoints: [
+      'Nose',
+      'L_Eye',
+      'R_Eye',
+      'L_Ear',
+      'R_Ear',
+      'L_Shoulder',
+      'R_Shoulder',
+      'L_Elbow',
+      'R_Elbow',
+      'L_Wrist',
+      'R_Wrist',
+      'L_Hip',
+      'R_Hip',
+      'L_Knee',
+      'R_Knee',
+      'L_Ankle',
+      'R_Ankle',
+    ],
+    bones: [
+      [0, 1],
+      [0, 2],
+      [1, 3],
+      [2, 4],
+      [5, 6],
+      [5, 7],
+      [7, 9],
+      [6, 8],
+      [8, 10],
+      [5, 11],
+      [6, 12],
+      [11, 12],
+      [11, 13],
+      [13, 15],
+      [12, 14],
+      [14, 16],
+    ],
+    flipPairs: [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+      [7, 8],
+      [9, 10],
+      [11, 12],
+      [13, 14],
+      [15, 16],
+    ],
+  },
 };
 
 export interface ClassLabel {
@@ -124,6 +179,10 @@ export interface DatasetSample {
   classId?: string;
   /** Object Detection (FOMO) normalized bounding boxes */
   boxes?: BoundingBox[];
+  /** Semantic Segmentation flattened square class-index grid (0 = background, 1..C = class index) */
+  maskGrid?: number[];
+  /** Side length of the square maskGrid (default 32 -> 32x32 pixel mask) */
+  maskSize?: number;
   /** Pose Estimation normalized keypoints */
   keypoints?: KeypointPoint[];
 }
@@ -179,6 +238,16 @@ export interface EvaluationSummary {
   truePositives?: number;
   falsePositives?: number;
   falseNegatives?: number;
+  /** Semantic Segmentation metrics */
+  meanIoU?: number;
+  pixelAccuracy?: number;
+  perClassIoU?: Array<{
+    classId: string;
+    name: string;
+    color: string;
+    iou: number;
+    pixels: number;
+  }>;
   /** Pose metrics */
   pck10?: number;
   meanPixelError?: number;
@@ -186,7 +255,16 @@ export interface EvaluationSummary {
 
 export interface LayerHardwareAudit {
   name: string;
-  opType: 'CONV_2D' | 'DEPTHWISE_CONV_2D' | 'AVERAGE_POOL_2D' | 'MAX_POOL_2D' | 'RESHAPE' | 'FULLY_CONNECTED' | 'SOFTMAX' | 'LOGISTIC';
+  opType:
+    | 'CONV_2D'
+    | 'DEPTHWISE_CONV_2D'
+    | 'AVERAGE_POOL_2D'
+    | 'MAX_POOL_2D'
+    | 'RESHAPE'
+    | 'FULLY_CONNECTED'
+    | 'SOFTMAX'
+    | 'LOGISTIC'
+    | 'DEQUANTIZE';
   inputShape: number[];
   outputShape: number[];
   params: number;
@@ -245,6 +323,7 @@ export interface CompiledTfliteArtifact {
   task: MlTaskType;
   inputSize: number;
   colorMode: 'RGB' | 'GRAYSCALE';
+  skeletonPreset?: SkeletonPresetId;
   verifiedHeader: VerifiedTfliteHeader;
   profile: Stm32ProfileReport;
   /** Real quantized-dequantized float32 weight arrays matching model.getWeights() for live INT8 simulation */
@@ -277,6 +356,20 @@ export interface LiveDetectionPrediction {
   inferenceMs: number;
 }
 
+export interface LiveSegmentationPrediction {
+  task: 'semantic_segmentation';
+  gridSize: number;
+  /** Flattened gridSize*gridSize predicted class indices (0 = background, 1..C = class index) */
+  classIndices: Uint8Array;
+  classCoverage: Array<{
+    classId: string;
+    name: string;
+    color: string;
+    pct: number;
+  }>;
+  inferenceMs: number;
+}
+
 export interface LivePoseKeypointResult {
   index: number;
   name: string;
@@ -294,4 +387,5 @@ export interface LivePosePrediction {
 export type LivePredictionResult =
   | LiveClassificationPrediction
   | LiveDetectionPrediction
+  | LiveSegmentationPrediction
   | LivePosePrediction;

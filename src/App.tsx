@@ -33,6 +33,7 @@ import {
   listSdCardHardware,
   readAdcPinHardware,
   readGpioPinHardware,
+  resolveWritableStorageDirHardware,
   scanI2cBusHardware,
   writeGpioPinHardware,
   writePwmPinHardware,
@@ -172,6 +173,7 @@ export default function App() {
   // Double-buffered USB frame staging queue: USB bulk reader writes latest decoded frame here,
   // decoupled rAF presenter renders smoothly without blocking Web Serial reads.
   const bufferedUsbFrameRef = useRef<DecodedOpenMVFrame | null>(null);
+  const lastDeployedModelDirRef = useRef<string>('/sd');
 
   // === Real Camera Processing Controls ===
   const [thresholdGain, setThresholdGain] = useState<number>(52);
@@ -1218,8 +1220,17 @@ export default function App() {
         return;
       }
       setIsIoBusy(true);
+      setIsDeploying(true);
+      controlsRef.current.isDeploying = true;
       try {
-        const modelPath = `/sd/${artifact.filename}`;
+        onProgress(2, 'Checking STM32H743 storage (/sd vs internal flash)...');
+        const dirProbe = await resolveWritableStorageDirHardware(serialDriverRef.current);
+        const targetDir = dirProbe.ok && dirProbe.dir ? dirProbe.dir.replace(/\/+$/, '') : '';
+        lastDeployedModelDirRef.current = targetDir;
+        const prefix = targetDir ? `${targetDir}/` : '';
+        const modelPath = `${prefix}${artifact.filename}`;
+        const labelsPath = `${prefix}labels.txt`;
+
         onProgress(5, `Writing ${modelPath} (${(artifact.bytes.length / 1024).toFixed(1)} KB)...`);
         const resModel = await deployBinaryFileHardware(
           serialDriverRef.current,
@@ -1231,27 +1242,29 @@ export default function App() {
           appendLog('system', `Failed writing ${modelPath}: ${resModel.error ?? 'Unknown error'}`, 'error');
           return;
         }
-        onProgress(90, 'Writing /sd/labels.txt...');
+        onProgress(90, `Writing ${labelsPath}...`);
         const labelsBytes = new TextEncoder().encode(artifact.labelsText);
         const resLabels = await deployBinaryFileHardware(
           serialDriverRef.current,
-          '/sd/labels.txt',
+          labelsPath,
           labelsBytes,
-          (pct) => onProgress(90 + Math.round(pct * 0.1), 'Finalizing /sd/labels.txt...')
+          (pct) => onProgress(90 + Math.round(pct * 0.1), `Finalizing ${labelsPath}...`)
         );
         if (!resLabels.ok) {
-          appendLog('system', `Model written, but /sd/labels.txt failed: ${resLabels.error ?? 'Unknown error'}`, 'error');
+          appendLog('system', `Model written, but ${labelsPath} failed: ${resLabels.error ?? 'Unknown error'}`, 'error');
           return;
         }
-        onProgress(100, `Deployed ${modelPath} + /sd/labels.txt`);
+        onProgress(100, `Deployed ${modelPath} + ${labelsPath}`);
         appendLog(
           'system',
-          `Deployed ${modelPath} (${resModel.bytesWritten} B) and /sd/labels.txt (${resLabels.bytesWritten} B) to WeAct STM32H743 MicroSD.`,
+          `Deployed ${modelPath} (${resModel.bytesWritten} B) and ${labelsPath} (${resLabels.bytesWritten} B) to WeAct STM32H743 ${dirProbe.hasSd ? 'MicroSD (/sd)' : 'internal flash'}.`,
           'info'
         );
       } catch (err) {
         appendLog('system', `TFLite hardware deploy failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       } finally {
+        controlsRef.current.isDeploying = false;
+        setIsDeploying(false);
         setIsIoBusy(false);
       }
     },
@@ -1266,10 +1279,32 @@ export default function App() {
           ? 'classification'
           : artifact.task === 'object_detection'
             ? 'object_detection'
-            : 'pose_estimation';
+            : artifact.task === 'semantic_segmentation'
+              ? 'semantic_segmentation'
+              : 'pose_estimation';
       const tpl = NODE_LIBRARY_CATALOG.find((t) => t.type === targetNodeType);
-      const modelPath = `/sd/${artifact.filename}`;
-      const labelsPath = '/sd/labels.txt';
+      const baseDir = lastDeployedModelDirRef.current.replace(/\/+$/, '');
+      const prefix = baseDir ? `${baseDir}/` : '';
+      const modelPath = `${prefix}${artifact.filename}`;
+      const labelsPath = `${prefix}labels.txt`;
+
+      const syncedParams: Record<string, string | number | boolean> = {
+        ...(tpl?.defaultParams ?? {}),
+        model: modelPath,
+        loadToFb: true,
+      };
+      if (artifact.task === 'classification') {
+        syncedParams.labels = labelsPath;
+      } else if (artifact.task === 'object_detection') {
+        syncedParams.labels = ['background', ...labels].join(',');
+      } else if (artifact.task === 'semantic_segmentation') {
+        syncedParams.classIndex = 1;
+        syncedParams.threshold = 128;
+      } else if (artifact.task === 'pose_estimation') {
+        syncedParams.outputFormat = 'heatmap';
+        syncedParams.skeletonPreset = artifact.skeletonPreset ?? 'upper_body_7';
+        syncedParams.drawSkeleton = true;
+      }
 
       // Check if an AI inference node already exists so we can update it in-place and preserve all graph links
       const existingAiNode = nodes.find(
@@ -1278,6 +1313,7 @@ export default function App() {
           n.type === 'tflite_inference' ||
           n.type === 'classification' ||
           n.type === 'object_detection' ||
+          n.type === 'semantic_segmentation' ||
           n.type === 'pose_estimation'
       );
 
@@ -1292,12 +1328,7 @@ export default function App() {
                 subtitle: `${tpl.subtitle} (${artifact.inputSize}px ${artifact.profile.quantization === 'int8_cmsis_nn' ? 'INT8' : 'FP'})`,
                 inputs: tpl.inputs,
                 outputs: tpl.outputs,
-                params: {
-                  ...tpl.defaultParams,
-                  model: modelPath,
-                  labels: labelsPath,
-                  loadToFb: true,
-                },
+                params: syncedParams,
               };
             }
             if (n.type === 'camera_input') {
@@ -1312,7 +1343,7 @@ export default function App() {
             return n;
           })
         );
-        // Remap outgoing edge sourcePortId if port IDs differ (e.g., detections -> keypoints/label)
+        // Remap outgoing edge sourcePortId if port IDs differ (e.g., detections -> keypoints/mask/label)
         setEdges((prev) =>
           prev.map((e) => {
             if (e.sourceNodeId !== existingAiNode.id) return e;
@@ -1335,7 +1366,7 @@ export default function App() {
           id: newId,
           type: tpl.type,
           title: tpl.title,
-          subtitle: tpl.subtitle,
+          subtitle: `${tpl.subtitle} (${artifact.inputSize}px ${artifact.profile.quantization === 'int8_cmsis_nn' ? 'INT8' : 'FP'})`,
           category: tpl.category,
           theme: tpl.theme,
           x: 256,
@@ -1343,12 +1374,7 @@ export default function App() {
           width: tpl.width,
           inputs: tpl.inputs,
           outputs: tpl.outputs,
-          params: {
-            ...tpl.defaultParams,
-            model: modelPath,
-            labels: labelsPath,
-            loadToFb: true,
-          },
+          params: syncedParams,
           hasPreview: tpl.hasPreview,
           previewEnabled: Boolean(tpl.hasPreview),
           previewStage: tpl.previewStage,

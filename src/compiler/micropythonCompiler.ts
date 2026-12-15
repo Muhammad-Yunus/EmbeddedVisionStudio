@@ -452,8 +452,14 @@ export function compileFlowGraphToMicroPython(
 
   if (needsPoseEdges) {
     lines.push('');
-    lines.push('# === COCO 17-Keypoint Skeleton Topology ===');
-    lines.push('_POSE_EDGES = ((0,1),(0,2),(1,3),(2,4),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),(11,13),(13,15),(12,14),(14,16))');
+    lines.push('# === Pose Estimation Skeleton Topologies (Heatmap & MoveNet) ===');
+    lines.push('_POSE_EDGES_MAP = {');
+    lines.push('    "upper_body_7": ((0,1),(0,2),(1,2),(1,3),(3,5),(2,4),(4,6)),');
+    lines.push('    "full_body_13": ((0,1),(0,2),(1,2),(1,3),(3,5),(2,4),(4,6),(1,7),(2,8),(7,8),(7,9),(9,11),(8,10),(10,12)),');
+    lines.push('    "hand_5": ((0,1),(0,2),(0,3),(0,4)),');
+    lines.push('    "coco_17": ((0,1),(0,2),(1,3),(2,4),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),(11,13),(13,15),(12,14),(14,16)),');
+    lines.push('}');
+    lines.push('_POSE_EDGES = _POSE_EDGES_MAP["coco_17"]');
   }
 
   if (needsPinHelper) {
@@ -542,10 +548,18 @@ export function compileFlowGraphToMicroPython(
           initChunk.push('except Exception:');
           initChunk.push(`    labels_${v} = ["bg", "object"]`);
         } else if (node.type === 'object_detection') {
-          const lbls = String(node.params.labels ?? 'bg,object')
-            .split(',')
-            .map((s) => pyStr(s.trim()));
-          initChunk.push(`labels_${v} = [${lbls.join(', ')}]`);
+          const rawLabels = String(node.params.labels ?? 'bg,object').trim();
+          if (rawLabels.endsWith('.txt')) {
+            initChunk.push('try:');
+            initChunk.push(`    labels_${v} = [l.rstrip("\\r\\n") for l in open(${pyStr(rawLabels)}) if l.strip()]`);
+            initChunk.push('except Exception:');
+            initChunk.push(`    labels_${v} = ["background", "object"]`);
+          } else {
+            const lbls = rawLabels
+              .split(',')
+              .map((s) => pyStr(s.trim()));
+            initChunk.push(`labels_${v} = [${lbls.join(', ')}]`);
+          }
         }
         break;
       }
@@ -921,23 +935,49 @@ export function compileFlowGraphToMicroPython(
         const kpOut = outVar(node.id, 'keypoints');
         const annOut = outVar(node.id, 'annotated');
         const minScore = pyNum(node.params.minScore, 0.35);
+        const outputFormat = String(node.params.outputFormat ?? 'movenet_17');
+        const skeletonPreset = String(node.params.skeletonPreset ?? 'coco_17');
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${kpOut} = []`);
         body.push(`    if ${annOut} is not None and net_${v} is not None:`);
         body.push(`        _w_${v}, _h_${v} = ${annOut}.width(), ${annOut}.height()`);
-        body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
-        body.push(`            _raw = _obj.output()`);
-        body.push(`            if len(_raw) >= 51:`);
-        body.push(`                for _k in range(17):`);
-        body.push(`                    _py, _px, _sc = _raw[_k * 3], _raw[_k * 3 + 1], _raw[_k * 3 + 2]`);
-        body.push(`                    ${kpOut}.append((int(_px * _w_${v}), int(_py * _h_${v}), float(_sc)))`);
-        if (node.params.drawSkeleton !== false) {
-          body.push(`                for (_a, _b) in _POSE_EDGES:`);
-          body.push(`                    if ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
-          body.push(`                        ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
-          body.push(`                for (_kx, _ky, _ks) in ${kpOut}:`);
-          body.push(`                    if _ks >= ${minScore}:`);
-          body.push(`                        ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+        if (outputFormat === 'heatmap') {
+          body.push(`        _hm_list = net_${v}.segment(${annOut})`);
+          body.push(`        for _hm in _hm_list:`);
+          body.push(`            _mw, _mh = _hm.width(), _hm.height()`);
+          body.push(`            _best_v, _bx, _by = 0, 0, 0`);
+          body.push(`            for _gy in range(_mh):`);
+          body.push(`                for _gx in range(_mw):`);
+          body.push(`                    _pv = _hm.get_pixel(_gx, _gy)`);
+          body.push(`                    if _pv > _best_v:`);
+          body.push(`                        _best_v, _bx, _by = _pv, _gx, _gy`);
+          body.push(`            _kx = int((_bx * _w_${v}) // max(1, _mw - 1))`);
+          body.push(`            _ky = int((_by * _h_${v}) // max(1, _mh - 1))`);
+          body.push(`            ${kpOut}.append((_kx, _ky, _best_v / 255.0))`);
+          if (node.params.drawSkeleton !== false) {
+            body.push(`        _edges_${v} = _POSE_EDGES_MAP.get(${pyStr(skeletonPreset)}, _POSE_EDGES)`);
+            body.push(`        for (_a, _b) in _edges_${v}:`);
+            body.push(`            if _a < len(${kpOut}) and _b < len(${kpOut}) and ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
+            body.push(`                ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
+            body.push(`        for (_kx, _ky, _ks) in ${kpOut}:`);
+            body.push(`            if _ks >= ${minScore}:`);
+            body.push(`                ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+          }
+        } else {
+          body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+          body.push(`            _raw = _obj.output()`);
+          body.push(`            if len(_raw) >= 51:`);
+          body.push(`                for _k in range(17):`);
+          body.push(`                    _py, _px, _sc = _raw[_k * 3], _raw[_k * 3 + 1], _raw[_k * 3 + 2]`);
+          body.push(`                    ${kpOut}.append((int(_px * _w_${v}), int(_py * _h_${v}), float(_sc)))`);
+          if (node.params.drawSkeleton !== false) {
+            body.push(`                for (_a, _b) in _POSE_EDGES:`);
+            body.push(`                    if ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
+            body.push(`                        ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
+            body.push(`                for (_kx, _ky, _ks) in ${kpOut}:`);
+            body.push(`                    if _ks >= ${minScore}:`);
+            body.push(`                        ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+          }
         }
         break;
       }

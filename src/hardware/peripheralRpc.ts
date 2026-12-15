@@ -183,10 +183,41 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+export interface StorageDirResult {
+  ok: boolean;
+  dir: string;
+  hasSd: boolean;
+  error?: string;
+}
+
+/**
+ * Checks whether `/sd` is mounted and writable on the connected WeAct STM32H743.
+ * Falls back cleanly to internal flash (`""` / `os.getcwd()`) when no MicroSD card is inserted.
+ */
+export async function resolveWritableStorageDirHardware(
+  driver: OpenMVSerialDriver
+): Promise<StorageDirResult> {
+  const script = `
+import os, ujson
+try:
+    has_sd = False
+    try:
+        os.stat("/sd")
+        has_sd = True
+    except Exception:
+        has_sd = False
+    target = "/sd" if has_sd else os.getcwd().rstrip("/")
+    print("__OMV_IO__:" + ujson.dumps({"ok": True, "dir": target, "hasSd": has_sd}))
+except Exception as e:
+    print("__OMV_IO__:" + ujson.dumps({"ok": False, "dir": "", "hasSd": False, "error": str(e)}))
+`;
+  return driver.executePeripheralCommand<StorageDirResult>(script, 5000);
+}
+
 /**
  * Writes a real binary file (such as a compiled `.tflite` model or `labels.txt`)
- * directly onto the connected WeAct STM32H743VIT6 filesystem (`/sd/...` or `/...`)
- * in safe 1.5 KB base64 chunks via MicroPython `ubinascii.a2b_base64`.
+ * directly onto the connected WeAct STM32H743VIT6 filesystem (`/sd/...` or internal flash)
+ * in safe 1.5 KB base64 chunks via MicroPython `ubinascii.a2b_base64` with `os.sync()`.
  */
 export async function deployBinaryFileHardware(
   driver: OpenMVSerialDriver,
@@ -194,7 +225,7 @@ export async function deployBinaryFileHardware(
   data: Uint8Array,
   onProgress?: (pct: number) => void
 ): Promise<BinaryDeployResult> {
-  const safePath = remotePath.replace(/[^a-zA-Z0-9/._-]/g, '') || '/sd/trained.tflite';
+  const safePath = remotePath.replace(/[^a-zA-Z0-9/._-]/g, '') || 'trained.tflite';
   const chunkSize = 1536;
   const totalChunks = Math.max(1, Math.ceil(data.length / chunkSize));
   let written = 0;
@@ -204,11 +235,13 @@ export async function deployBinaryFileHardware(
     const slice = data.subarray(start, Math.min(data.length, start + chunkSize));
     const b64 = uint8ToBase64(slice);
     const mode = idx === 0 ? 'wb' : 'ab';
+    const isLast = idx === totalChunks - 1;
     const script = `
-import ubinascii, ujson
+import os, ubinascii, ujson
 try:
     with open("${safePath}", "${mode}") as f:
         n = f.write(ubinascii.a2b_base64("${b64}"))
+    ${isLast ? 'try:\n        os.sync()\n    except Exception:\n        pass' : ''}
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "path": "${safePath}", "bytesWritten": n}))
 except Exception as e:
     print("__OMV_IO__:" + ujson.dumps({"ok": False, "path": "${safePath}", "bytesWritten": 0, "error": str(e)}))
