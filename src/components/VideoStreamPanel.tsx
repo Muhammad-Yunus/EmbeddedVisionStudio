@@ -36,6 +36,8 @@ interface VideoStreamPanelProps {
   onConnectOpenMV: () => void;
   onConnectUvcCamera: (deviceId?: string) => void;
   onDisconnect: () => void;
+  onQuickCameraPreview: () => void;
+  hasCameraNode: boolean;
   uvcDevices: MediaDeviceInfo[];
   onRefreshUvcDevices: () => void;
   onClosePanel: () => void;
@@ -103,6 +105,8 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
   onConnectOpenMV,
   onConnectUvcCamera,
   onDisconnect,
+  onQuickCameraPreview,
+  hasCameraNode,
   uvcDevices,
   onRefreshUvcDevices,
   onClosePanel,
@@ -363,8 +367,23 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
           )}
 
           {isConnected && frameStats.frameCount === 0 && (
-            <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[#E2E8F0] font-mono text-[10px]">
-              Waiting for buffered sensor.snapshot() frames...
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-3 text-center bg-[#181B20]/85 gap-2">
+              <div className="font-mono text-[10.5px] text-[#E2E8F0] max-w-[260px] leading-relaxed">
+                {connectionMode === 'openmv-vcp'
+                  ? hasCameraNode
+                    ? 'Waiting for sensor.snapshot() frames — press Run or click Start Camera Test.'
+                    : 'Current graph has no Camera block (GPIO-only mode). Camera stream stays idle.'
+                  : 'Waiting for incoming video frames...'}
+              </div>
+              {connectionMode === 'openmv-vcp' && (
+                <button
+                  type="button"
+                  onClick={onQuickCameraPreview}
+                  className="px-2.5 py-1 rounded-md bg-[#F3CC38] hover:bg-[#E5BE28] text-[#1F2328] text-[10.5px] font-semibold transition-colors"
+                >
+                  Start Live Camera Test (QVGA)
+                </button>
+              )}
             </div>
           )}
 

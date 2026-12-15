@@ -1,5 +1,13 @@
-// Production OpenMV USB VCP Debug Protocol (usbdbg.h) & MicroPython Raw/Friendly REPL Web Serial Driver
-// Verified against official openmv/src/omv/common/usbdbg.h & openmv/tools/pyopenmv.py
+// Production OpenMV USB VCP Debug Protocol (usbdbg.h v4.x) & MicroPython Raw/Friendly REPL Web Serial Driver
+// Verified against openmv/src/omv/common/usbdbg.h, openmv/src/omv/common/usbdbg.c & openmv/tools/pyopenmv.py
+//
+// Key hardware reliability guarantees:
+// 1. Single persistent VCP background byte pump (eliminates orphaned reader.read() calls on timeout
+//    that previously desynchronized FRAME_SIZE / TX_BUF framing and caused blank video streams).
+// 2. Verified main.py flash deployment via chunked MicroPython base64 writer + os.sync() + readback
+//    byte-count & CRC32 verification (USBDBG_SCRIPT_SAVE 0x07 is a no-op / removed in OpenMV 4.x).
+// 3. Explicit software reset (USBDBG_SYS_RESET / machine.reset / REPL Ctrl-D) or verified live run
+//    with startup Traceback capture so users never get a false "flash succeeded" log.
 
 export const USBDBG_CMD_HEADER = 0x30;
 
@@ -11,7 +19,7 @@ export const USBDBG = {
   LEARN_MTU: 0x84,
   SCRIPT_EXEC: 0x05,
   SCRIPT_STOP: 0x06,
-  SCRIPT_SAVE: 0x07,
+  SCRIPT_SAVE: 0x07, // Legacy/deprecated in OpenMV 4.x firmware (do not rely on for flash persistence)
   SCRIPT_RUNNING: 0x88,
   TEMPLATE_SAVE: 0x09,
   DESCRIPTOR_SAVE: 0x0a,
@@ -48,11 +56,59 @@ const SENSOR_ID_MAP: Record<number, string> = {
 export interface DecodedOpenMVFrame {
   width: number;
   height: number;
-  pixelFormat: 'JPEG' | 'RGB565' | 'GRAYSCALE';
+  pixelFormat: 'JPEG' | 'RGB565' | 'RGB888' | 'GRAYSCALE';
   byteLength: number;
   transferMs: number;
   bitmap?: ImageBitmap;
   imageData?: ImageData;
+}
+
+export interface DeployMainPyResult {
+  bytesWritten: number;
+  filePath: string;
+  crc32: number;
+  verified: boolean;
+  method: 'openmv_vcp_verified_fs' | 'raw_repl_verified_fs';
+  resetTriggered: boolean;
+  scriptRunning: boolean;
+  startupOutput?: string;
+}
+
+// Standard IEEE 802.3 CRC32 (matches MicroPython ubinascii.crc32)
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+export function computeCrc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + step));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+interface RxWaiter {
+  needed: number;
+  resolve: () => void;
+  reject: (err: Error) => void;
 }
 
 export class OpenMVSerialDriver {
@@ -60,6 +116,7 @@ export class OpenMVSerialDriver {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private rxBuffer: Uint8Array = new Uint8Array(0);
+  private rxWaiters: Set<RxWaiter> = new Set();
   private commandQueue: Promise<unknown> = Promise.resolve();
   private isClosing = false;
   private mode: 'openmv-vcp' | 'micropython-repl' = 'openmv-vcp';
@@ -67,7 +124,7 @@ export class OpenMVSerialDriver {
   private replLineListeners: Set<(chunk: string) => void> = new Set();
 
   public isConnected(): boolean {
-    return this.port !== null && this.reader !== null && this.writer !== null;
+    return this.port !== null && this.reader !== null && this.writer !== null && !this.isClosing;
   }
 
   public getMode(): 'openmv-vcp' | 'micropython-repl' {
@@ -94,6 +151,7 @@ export class OpenMVSerialDriver {
     this.mode = mode;
     this.isClosing = false;
     this.rxBuffer = new Uint8Array(0);
+    this.rxWaiters.clear();
     this.replTextBuffer = '';
 
     // Request user-selected USB Serial device (OpenMV STM32H743 VCP / WeAct STM32H7XX / ST-Link VCP)
@@ -112,6 +170,9 @@ export class OpenMVSerialDriver {
       // Ignore if host OS serial driver does not support explicit modem control lines
     }
 
+    // Brief settle delay after opening USB CDC interface on STM32H743
+    await new Promise((r) => setTimeout(r, 60));
+
     this.port = port;
     if (!port.readable || !port.writable) {
       await this.disconnect();
@@ -128,6 +189,9 @@ export class OpenMVSerialDriver {
     if (mode === 'micropython-repl') {
       if (onReplData) this.replLineListeners.add(onReplData);
       this.startReplReader(onDisconnect);
+    } else {
+      // Start single exclusive VCP byte pump so read timeouts never leak reader.read() calls
+      this.startVcpReader(onDisconnect);
     }
 
     const info = port.getInfo();
@@ -137,18 +201,70 @@ export class OpenMVSerialDriver {
     };
   }
 
-  private startReplReader(onDisconnect?: () => void): void {
-    const decoder = new TextDecoder();
+  private notifyRxWaiters(): void {
+    for (const waiter of Array.from(this.rxWaiters)) {
+      if (this.rxBuffer.length >= waiter.needed) {
+        this.rxWaiters.delete(waiter);
+        waiter.resolve();
+      }
+    }
+  }
+
+  private failAllRxWaiters(err: Error): void {
+    for (const waiter of Array.from(this.rxWaiters)) {
+      this.rxWaiters.delete(waiter);
+      waiter.reject(err);
+    }
+  }
+
+  private startVcpReader(onDisconnect?: () => void): void {
+    const reader = this.reader;
     const pump = async () => {
       try {
-        while (this.reader && !this.isClosing) {
-          const { value, done } = await this.reader.read();
+        while (reader && this.reader === reader && !this.isClosing) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.length > 0) {
+            const merged = new Uint8Array(this.rxBuffer.length + value.length);
+            merged.set(this.rxBuffer, 0);
+            merged.set(value, this.rxBuffer.length);
+            this.rxBuffer = merged;
+            // Prevent unbounded memory growth if host stops polling
+            if (this.rxBuffer.length > 4 * 1024 * 1024) {
+              this.rxBuffer = this.rxBuffer.slice(-1024 * 1024);
+            }
+            this.notifyRxWaiters();
+          }
+        }
+        if (!this.isClosing) {
+          this.failAllRxWaiters(new Error('Serial stream closed by STM32H743 device.'));
+          onDisconnect?.();
+        }
+      } catch (err) {
+        if (!this.isClosing) {
+          this.failAllRxWaiters(
+            err instanceof Error ? err : new Error('USB VCP serial read error.')
+          );
+          onDisconnect?.();
+        }
+      }
+    };
+    void pump();
+  }
+
+  private startReplReader(onDisconnect?: () => void): void {
+    const decoder = new TextDecoder();
+    const reader = this.reader;
+    const pump = async () => {
+      try {
+        while (reader && this.reader === reader && !this.isClosing) {
+          const { value, done } = await reader.read();
           if (done) break;
           if (value && value.length > 0) {
             const text = decoder.decode(value, { stream: true });
             this.replTextBuffer += text;
-            if (this.replTextBuffer.length > 16384) {
-              this.replTextBuffer = this.replTextBuffer.slice(-8192);
+            if (this.replTextBuffer.length > 32768) {
+              this.replTextBuffer = this.replTextBuffer.slice(-16384);
             }
             this.replLineListeners.forEach((cb) => cb(text));
           }
@@ -164,6 +280,7 @@ export class OpenMVSerialDriver {
 
   public async disconnect(): Promise<void> {
     this.isClosing = true;
+    this.failAllRxWaiters(new Error('Serial port disconnected.'));
     this.replLineListeners.clear();
 
     try {
@@ -203,37 +320,49 @@ export class OpenMVSerialDriver {
     return next;
   }
 
+  private flushRxBuffer(): void {
+    if (this.rxBuffer.length > 0) {
+      this.rxBuffer = new Uint8Array(0);
+    }
+  }
+
   private async writeRaw(data: Uint8Array): Promise<void> {
-    if (!this.writer) throw new Error('Serial writer not connected.');
+    if (!this.writer || this.isClosing) throw new Error('Serial writer not connected.');
     await this.writer.write(data);
   }
 
   private async readExact(length: number, timeoutMs = 1500): Promise<Uint8Array> {
     if (length === 0) return new Uint8Array(0);
-    if (!this.reader) throw new Error('Serial reader not connected.');
+    if (!this.isConnected()) throw new Error('Serial reader not connected.');
 
-    const deadline = performance.now() + timeoutMs;
+    if (this.rxBuffer.length < length) {
+      await new Promise<void>((resolve, reject) => {
+        const waiter: RxWaiter = {
+          needed: length,
+          resolve: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        };
+        const timer = setTimeout(() => {
+          this.rxWaiters.delete(waiter);
+          reject(
+            new Error(`USB VCP read timeout (received ${this.rxBuffer.length}/${length} bytes)`)
+          );
+        }, Math.max(20, timeoutMs));
 
-    while (this.rxBuffer.length < length) {
-      const remainingMs = Math.max(10, deadline - performance.now());
-      const readPromise = this.reader.read();
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(
-          () => reject(new Error(`USB VCP read timeout (received ${this.rxBuffer.length}/${length} bytes)`)),
-          remainingMs
-        );
+        this.rxWaiters.add(waiter);
+        // Re-check immediately in case bytes arrived synchronously
+        if (this.rxBuffer.length >= length) {
+          this.rxWaiters.delete(waiter);
+          clearTimeout(timer);
+          resolve();
+        }
       });
-
-      const result = await Promise.race([readPromise, timeoutPromise]);
-      if (result.done) {
-        throw new Error('Serial stream closed by STM32H743 device.');
-      }
-      if (result.value && result.value.length > 0) {
-        const merged = new Uint8Array(this.rxBuffer.length + result.value.length);
-        merged.set(this.rxBuffer, 0);
-        merged.set(result.value, this.rxBuffer.length);
-        this.rxBuffer = merged;
-      }
     }
 
     const out = this.rxBuffer.slice(0, length);
@@ -241,13 +370,106 @@ export class OpenMVSerialDriver {
     return out;
   }
 
-  private buildHeader(cmd: number, length: number): Uint8Array {
+  public buildHeader(cmd: number, length: number): Uint8Array {
     const buf = new ArrayBuffer(6);
     const view = new DataView(buf);
     view.setUint8(0, USBDBG_CMD_HEADER);
     view.setUint8(1, cmd);
     view.setUint32(2, length, true);
     return new Uint8Array(buf);
+  }
+
+  private buildPacket(cmd: number, payload?: Uint8Array): Uint8Array {
+    const len = payload ? payload.length : 0;
+    const out = new Uint8Array(6 + len);
+    out.set(this.buildHeader(cmd, len), 0);
+    if (payload && len > 0) {
+      out.set(payload, 6);
+    }
+    return out;
+  }
+
+  private async pollTxBufferUnlocked(): Promise<string> {
+    this.flushRxBuffer();
+    await this.writeRaw(this.buildHeader(USBDBG.TX_BUF_LEN, 4));
+    const lenBytes = await this.readExact(4, 600);
+    const len = new DataView(lenBytes.buffer, lenBytes.byteOffset, lenBytes.byteLength).getUint32(0, true);
+    if (len === 0 || len > 65536) return '';
+    await this.writeRaw(this.buildHeader(USBDBG.TX_BUF, len));
+    const textBytes = await this.readExact(len, 1000);
+    return new TextDecoder().decode(textBytes);
+  }
+
+  private async drainTxBufferUnlocked(maxPasses = 4): Promise<string> {
+    let combined = '';
+    for (let i = 0; i < maxPasses; i++) {
+      try {
+        const chunk = await this.pollTxBufferUnlocked();
+        if (!chunk) break;
+        combined += chunk;
+      } catch {
+        break;
+      }
+    }
+    return combined;
+  }
+
+  private async execScriptAndWaitMarkerUnlocked(
+    pythonScript: string,
+    okMarker: string,
+    errMarker: string,
+    timeoutMs = 5000
+  ): Promise<string> {
+    const encoded = new TextEncoder().encode(pythonScript);
+    await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+    await new Promise((r) => setTimeout(r, 60));
+    await this.drainTxBufferUnlocked(3);
+
+    await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, encoded.length));
+    // Write in safe 4KB slices for reliable USB CDC bulk delivery on STM32H7
+    for (let offset = 0; offset < encoded.length; offset += 4096) {
+      await this.writeRaw(encoded.subarray(offset, Math.min(encoded.length, offset + 4096)));
+    }
+
+    const deadline = performance.now() + timeoutMs;
+    let accumulated = '';
+
+    while (performance.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 45));
+      try {
+        const chunk = await this.pollTxBufferUnlocked();
+        if (chunk) {
+          accumulated += chunk;
+          const errIdx = accumulated.lastIndexOf(errMarker);
+          if (errIdx >= 0) {
+            const errLine = accumulated.slice(errIdx + errMarker.length).split(/\r?\n/)[0].trim();
+            throw new Error(`STM32H743 filesystem error: ${errLine}`);
+          }
+          const okIdx = accumulated.lastIndexOf(okMarker);
+          if (okIdx >= 0) {
+            const line = accumulated.slice(okIdx + okMarker.length).split(/\r?\n/)[0].trim();
+            if (line.endsWith('}')) {
+              return line;
+            }
+          }
+          if (accumulated.includes('Traceback (most recent call last):')) {
+            // Drain slightly more to capture the full traceback
+            await new Promise((r) => setTimeout(r, 80));
+            const tail = await this.drainTxBufferUnlocked(2);
+            throw new Error(`MicroPython error during flash:\n${(accumulated + tail).trim()}`);
+          }
+        }
+      } catch (e) {
+        if (e instanceof Error && (e.message.startsWith('STM32H743') || e.message.startsWith('MicroPython'))) {
+          throw e;
+        }
+        // Transient timeout while MCU writes flash sectors — keep polling until deadline
+      }
+    }
+
+    throw new Error(
+      `Flash verification timeout: STM32H743 did not confirm main.py write (${accumulated.trim() || 'no TX_BUF response'}). Check that board is running OpenMV USB VCP firmware.`
+    );
   }
 
   public async sendReplText(text: string): Promise<void> {
@@ -261,9 +483,9 @@ export class OpenMVSerialDriver {
     const encoder = new TextEncoder();
     await this.enqueue(async () => {
       await this.writeRaw(new Uint8Array([0x03, 0x03]));
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 70));
       await this.writeRaw(new Uint8Array([0x05]));
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 45));
 
       const normalized = script.replace(/\r?\n/g, '\r\n');
       const payload = encoder.encode(normalized);
@@ -277,96 +499,286 @@ export class OpenMVSerialDriver {
   }
 
   /**
-   * Real Production Deploy to STM32H743 onboard flash (`main.py`).
-   * Works natively in BOTH OpenMV USB VCP mode (USBDBG_SCRIPT_SAVE) and MicroPython Raw REPL mode!
+   * Real Production Verified Deploy to STM32H743 boot filesystem (`main.py`).
+   * - Writes `main.py` in active OpenMV boot root (`os.getcwd()`, i.e. `/flash/main.py` or `/sd/main.py`).
+   * - Calls `f.flush()`, `f.close()`, `os.sync()` (and `pyb.sync()` if available).
+   * - Reads back `main.py` from disk and verifies exact byte length + CRC32 checksum.
+   * - Either issues a real hardware/software reset (`USBDBG_SYS_RESET` / `Ctrl-D`) OR runs `main.py`
+   *   live with FB streaming enabled and checks for startup Tracebacks.
    */
   public async deployMainPy(
     script: string,
-    options: { rebootAfterDeploy?: boolean; runImmediately?: boolean } = {}
-  ): Promise<{ bytesWritten: number; method: 'usbdbg_script_save' | 'raw_repl_flash_write' }> {
+    options: { rebootAfterDeploy?: boolean; runImmediately?: boolean; enableFb?: boolean } = {}
+  ): Promise<DeployMainPyResult> {
     const encoder = new TextEncoder();
     const bytes = encoder.encode(script);
+    const expectedCrc = computeCrc32(bytes);
+    const b64 = bytesToBase64(bytes);
+
+    const b64LineLen = 160;
+    const allB64Lines: string[] = [];
+    for (let i = 0; i < b64.length; i += b64LineLen) {
+      allB64Lines.push(b64.slice(i, i + b64LineLen));
+    }
+    if (allB64Lines.length === 0) {
+      allB64Lines.push('');
+    }
 
     if (this.mode === 'openmv-vcp') {
-      await this.enqueue(async () => {
-        // 1. Stop any running VM script cleanly
-        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
-        await new Promise((r) => setTimeout(r, 80));
+      return this.enqueue(async () => {
+        // Chunk writes into batches of max 24 base64 lines (~2.8KB decoded per SCRIPT_EXEC)
+        // so even massive multi-node graphs never exceed OpenMV's USBDBG_SCRIPT_EXEC RAM buffer.
+        const LINES_PER_BATCH = 24;
+        const totalBatches = Math.max(1, Math.ceil(allB64Lines.length / LINES_PER_BATCH));
+        let verifiedPath = 'main.py';
+        let verifiedBytes = 0;
+        let verifiedCrc = 0;
 
-        // 2. Write script directly to onboard flash /main.py via USBDBG_SCRIPT_SAVE
-        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_SAVE, bytes.length));
-        await this.writeRaw(bytes);
-        await new Promise((r) => setTimeout(r, 180));
+        for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
+          const slice = allB64Lines.slice(
+            batchIdx * LINES_PER_BATCH,
+            (batchIdx + 1) * LINES_PER_BATCH
+          );
+          const isFirst = batchIdx === 0;
+          const isLast = batchIdx === totalBatches - 1;
+          const fileMode = isFirst ? 'wb' : 'ab';
+
+          const pyLines: string[] = [
+            'import os, ubinascii, ujson',
+            'try:',
+            `    _f = open("main.py", "${fileMode}")`,
+            ...slice
+              .filter((c) => c.length > 0)
+              .map((c) => `    _f.write(ubinascii.a2b_base64("${c}"))`),
+            '    _f.flush()',
+            '    _f.close()',
+          ];
+
+          if (isLast) {
+            pyLines.push(
+              '    try:',
+              '        os.sync()',
+              '    except Exception:',
+              '        pass',
+              '    try:',
+              '        import pyb',
+              '        pyb.sync()',
+              '    except Exception:',
+              '        pass',
+              '    _rb = open("main.py", "rb").read()',
+              '    _crc = ubinascii.crc32(_rb) & 0xFFFFFFFF',
+              '    _cwd = os.getcwd()',
+              '    _full = (_cwd.rstrip("/") + "/main.py") if _cwd != "/" else "/main.py"',
+              '    print("__OMV_DEPLOY_OK__:" + ujson.dumps({"path": _full, "bytes": len(_rb), "crc": _crc}))'
+            );
+          } else {
+            pyLines.push(
+              `    print("__OMV_BATCH_OK__:" + ujson.dumps({"batch": ${batchIdx}}))`
+            );
+          }
+
+          pyLines.push(
+            'except Exception as _e:',
+            '    print("__OMV_DEPLOY_ERR__:" + repr(_e))'
+          );
+
+          const marker = isLast ? '__OMV_DEPLOY_OK__:' : '__OMV_BATCH_OK__:';
+          const jsonStr = await this.execScriptAndWaitMarkerUnlocked(
+            pyLines.join('\n') + '\n',
+            marker,
+            '__OMV_DEPLOY_ERR__:',
+            isLast ? 7000 : 4000
+          );
+
+          if (isLast) {
+            const parsed = JSON.parse(jsonStr) as { path?: string; bytes?: number; crc?: number };
+            verifiedPath = parsed.path || 'main.py';
+            verifiedBytes = Number(parsed.bytes ?? 0);
+            verifiedCrc = Number(parsed.crc ?? 0) >>> 0;
+
+            if (verifiedBytes !== bytes.length) {
+              throw new Error(
+                `Flash readback size mismatch on ${verifiedPath}: expected ${bytes.length} bytes, verified ${verifiedBytes} bytes.`
+              );
+            }
+            if (verifiedCrc !== expectedCrc) {
+              throw new Error(
+                `Flash CRC32 mismatch on ${verifiedPath}: expected 0x${expectedCrc.toString(16)}, verified 0x${verifiedCrc.toString(16)}.`
+              );
+            }
+          }
+        }
+
+        let resetTriggered = false;
+        let scriptRunning = false;
+        let startupOutput = '';
 
         if (options.rebootAfterDeploy) {
+          // Issue real STM32H743 system reset so boot.py -> main.py executes cleanly standalone
+          await new Promise((r) => setTimeout(r, 120));
           await this.writeRaw(this.buildHeader(USBDBG.SYS_RESET, 0));
-        } else if (options.runImmediately) {
-          await this.writeRaw(this.buildHeader(USBDBG.FB_ENABLE, 4));
-          const fbPayload = new Uint8Array(4);
-          new DataView(fbPayload.buffer).setUint32(0, 1, true);
-          await this.writeRaw(fbPayload);
+          resetTriggered = true;
+        } else if (options.runImmediately !== false) {
+          // Stop flash writer cleanly, enable framebuffer streaming, and execute deployed script live
+          await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+          await new Promise((r) => setTimeout(r, 80));
+          await this.drainTxBufferUnlocked(2);
+
+          if (options.enableFb !== false) {
+            const fbVal = new Uint8Array(4);
+            new DataView(fbVal.buffer).setUint32(0, 1, true);
+            await this.writeRaw(this.buildPacket(USBDBG.FB_ENABLE, fbVal));
+            await new Promise((r) => setTimeout(r, 30));
+          }
 
           await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
-          await this.writeRaw(bytes);
+          for (let offset = 0; offset < bytes.length; offset += 4096) {
+            await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
+          }
+
+          await new Promise((r) => setTimeout(r, 220));
+          startupOutput = (await this.drainTxBufferUnlocked(3)).trim();
+
+          try {
+            this.flushRxBuffer();
+            await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_RUNNING, 4));
+            const runBytes = await this.readExact(4, 700);
+            scriptRunning =
+              new DataView(runBytes.buffer, runBytes.byteOffset, runBytes.byteLength).getUint32(0, true) !== 0;
+          } catch {
+            scriptRunning = !startupOutput.includes('Traceback');
+          }
         }
+
+        return {
+          bytesWritten: verifiedBytes,
+          filePath: verifiedPath,
+          crc32: verifiedCrc,
+          verified: true,
+          method: 'openmv_vcp_verified_fs',
+          resetTriggered,
+          scriptRunning,
+          startupOutput: startupOutput || undefined,
+        };
       });
-
-      return { bytesWritten: bytes.length, method: 'usbdbg_script_save' };
     }
 
-    // MicroPython Raw REPL safe base64 flash deployment to main.py
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    const b64 = btoa(binary);
-    const chunkLen = 192;
-    const chunks: string[] = [];
-    for (let i = 0; i < b64.length; i += chunkLen) {
-      chunks.push(b64.slice(i, i + chunkLen));
-    }
-
+    // MicroPython Raw REPL verified base64 flash deployment to main.py
     const deployLines = [
-      'import os, ubinascii',
-      'f = open("main.py", "wb")',
-      ...chunks.map((c) => `f.write(ubinascii.a2b_base64("${c}"))`),
-      'f.close()',
-      'try:\n    os.sync()\nexcept Exception:\n    pass',
-      'print("__OMV_DEPLOY_OK__:" + str(len(open("main.py", "rb").read())))',
+      'import os, ubinascii, ujson',
+      'try:',
+      '    _f = open("main.py", "wb")',
+      ...allB64Lines
+        .filter((c) => c.length > 0)
+        .map((c) => `    _f.write(ubinascii.a2b_base64("${c}"))`),
+      '    _f.flush()',
+      '    _f.close()',
+      '    try:',
+      '        os.sync()',
+      '    except Exception:',
+      '        pass',
+      '    _rb = open("main.py", "rb").read()',
+      '    _crc = ubinascii.crc32(_rb) & 0xFFFFFFFF',
+      '    _cwd = os.getcwd()',
+      '    _full = (_cwd.rstrip("/") + "/main.py") if _cwd != "/" else "/main.py"',
+      '    print("__OMV_DEPLOY_OK__:" + ujson.dumps({"path": _full, "bytes": len(_rb), "crc": _crc}))',
+      'except Exception as _e:',
+      '    print("__OMV_DEPLOY_ERR__:" + repr(_e))',
     ];
     const deployPayload = deployLines.join('\n') + '\n';
 
-    await this.enqueue(async () => {
+    return this.enqueue(async () => {
+      const okMarker = '__OMV_DEPLOY_OK__:';
+      const errMarker = '__OMV_DEPLOY_ERR__:';
+
+      const verifyPromise = new Promise<{ path: string; bytes: number; crc: number }>(
+        (resolve, reject) => {
+          let acc = '';
+          const timer = setTimeout(() => {
+            this.replLineListeners.delete(listener);
+            reject(
+              new Error(
+                'MicroPython REPL flash verification timeout: board did not confirm __OMV_DEPLOY_OK__.'
+              )
+            );
+          }, 8000);
+
+          const listener = (chunk: string) => {
+            acc += chunk;
+            const errIdx = acc.lastIndexOf(errMarker);
+            if (errIdx >= 0) {
+              const errLine = acc.slice(errIdx + errMarker.length).split(/\r?\n/)[0].trim();
+              clearTimeout(timer);
+              this.replLineListeners.delete(listener);
+              reject(new Error(`STM32H743 REPL flash error: ${errLine}`));
+              return;
+            }
+            const okIdx = acc.lastIndexOf(okMarker);
+            if (okIdx >= 0) {
+              const line = acc.slice(okIdx + okMarker.length).split(/\r?\n/)[0].trim();
+              if (line.endsWith('}')) {
+                clearTimeout(timer);
+                this.replLineListeners.delete(listener);
+                try {
+                  resolve(JSON.parse(line) as { path: string; bytes: number; crc: number });
+                } catch (e) {
+                  reject(e);
+                }
+              }
+            }
+          };
+
+          this.replLineListeners.add(listener);
+        }
+      );
+
       // Interrupt -> Enter Raw REPL (Ctrl-A)
       await this.writeRaw(new Uint8Array([0x03, 0x03]));
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 90));
       await this.writeRaw(new Uint8Array([0x01]));
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 70));
 
       const encoded = encoder.encode(deployPayload);
       for (let i = 0; i < encoded.length; i += 256) {
         await this.writeRaw(encoded.subarray(i, i + 256));
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 8));
       }
-      // Execute Raw REPL block (Ctrl-D), then exit Raw REPL (Ctrl-B)
+
+      // Execute Raw REPL block (Ctrl-D)
       await this.writeRaw(new Uint8Array([0x04]));
-      await new Promise((r) => setTimeout(r, 250));
-      await this.writeRaw(new Uint8Array([0x02]));
 
-      if (options.rebootAfterDeploy) {
-        await new Promise((r) => setTimeout(r, 60));
-        await this.writeRaw(new Uint8Array([0x04])); // Soft reboot to boot main.py
+      const verified = await verifyPromise;
+      if (verified.bytes !== bytes.length || (verified.crc >>> 0) !== expectedCrc) {
+        throw new Error(
+          `REPL flash verification mismatch on ${verified.path}: got ${verified.bytes}/${bytes.length} bytes.`
+        );
       }
-    });
 
-    return { bytesWritten: bytes.length, method: 'raw_repl_flash_write' };
+      // Exit Raw REPL (Ctrl-B)
+      await new Promise((r) => setTimeout(r, 80));
+      await this.writeRaw(new Uint8Array([0x02]));
+      await new Promise((r) => setTimeout(r, 70));
+
+      // Trigger MicroPython soft reset (Ctrl-D) so main.py boots cleanly!
+      await this.writeRaw(new Uint8Array([0x04]));
+
+      return {
+        bytesWritten: verified.bytes,
+        filePath: verified.path || 'main.py',
+        crc32: verified.crc >>> 0,
+        verified: true,
+        method: 'raw_repl_verified_fs',
+        resetTriggered: true,
+        scriptRunning: true,
+      };
+    });
   }
 
   /**
    * Executes a real atomic MicroPython peripheral read/write command on STM32H743
    * and returns the parsed JSON response printed with `__OMV_IO__:` prefix.
    */
-  public async executePeripheralCommand<T>(pythonScript: string, timeoutMs = 2200): Promise<T> {
+  public async executePeripheralCommand<T>(pythonScript: string, timeoutMs = 2500): Promise<T> {
     if (!this.isConnected()) {
       throw new Error('Connect STM32H743 over USB before reading or writing hardware peripherals.');
     }
@@ -374,37 +786,14 @@ export class OpenMVSerialDriver {
     const marker = '__OMV_IO__:';
 
     if (this.mode === 'openmv-vcp') {
-      const encoded = new TextEncoder().encode(pythonScript);
       return this.enqueue(async () => {
-        // Stop any running script, drain tx buffer, execute atomic peripheral script, read result
-        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
-        await new Promise((r) => setTimeout(r, 40));
-
-        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, encoded.length));
-        await this.writeRaw(encoded);
-
-        const deadline = performance.now() + timeoutMs;
-        let accumulated = '';
-
-        while (performance.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 45));
-          await this.writeRaw(this.buildHeader(USBDBG.TX_BUF_LEN, 4));
-          const lenBytes = await this.readExact(4, 500);
-          const len = new DataView(lenBytes.buffer, lenBytes.byteOffset, lenBytes.byteLength).getUint32(0, true);
-          if (len > 0 && len <= 65536) {
-            await this.writeRaw(this.buildHeader(USBDBG.TX_BUF, len));
-            const txtBytes = await this.readExact(len, 800);
-            accumulated += new TextDecoder().decode(txtBytes);
-            const idx = accumulated.lastIndexOf(marker);
-            if (idx >= 0) {
-              const line = accumulated.slice(idx + marker.length).split(/\r?\n/)[0].trim();
-              if (line.endsWith('}')) {
-                return JSON.parse(line) as T;
-              }
-            }
-          }
-        }
-        throw new Error('STM32H743 peripheral RPC timeout (no __OMV_IO__ response received).');
+        const line = await this.execScriptAndWaitMarkerUnlocked(
+          pythonScript,
+          marker,
+          '__OMV_IO_ERR__:',
+          timeoutMs
+        );
+        return JSON.parse(line) as T;
       });
     }
 
@@ -444,8 +833,9 @@ export class OpenMVSerialDriver {
 
   public async getFirmwareVersion(): Promise<string> {
     return this.enqueue(async () => {
+      this.flushRxBuffer();
       await this.writeRaw(this.buildHeader(USBDBG.FW_VERSION, 12));
-      const data = await this.readExact(12, 1000);
+      const data = await this.readExact(12, 1200);
       const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       const major = view.getUint32(0, true);
       const minor = view.getUint32(4, true);
@@ -456,8 +846,9 @@ export class OpenMVSerialDriver {
 
   public async getArchString(): Promise<string> {
     return this.enqueue(async () => {
+      this.flushRxBuffer();
       await this.writeRaw(this.buildHeader(USBDBG.ARCH_STR, 64));
-      const data = await this.readExact(64, 1000);
+      const data = await this.readExact(64, 1200);
       const nullIdx = data.indexOf(0);
       const slice = nullIdx >= 0 ? data.subarray(0, nullIdx) : data;
       return new TextDecoder().decode(slice).trim() || 'STM32H743VIT6';
@@ -466,6 +857,7 @@ export class OpenMVSerialDriver {
 
   public async getSensorId(): Promise<string> {
     return this.enqueue(async () => {
+      this.flushRxBuffer();
       await this.writeRaw(this.buildHeader(USBDBG.SENSOR_ID, 4));
       const data = await this.readExact(4, 1000);
       const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -476,10 +868,9 @@ export class OpenMVSerialDriver {
 
   public async setFramebufferEnable(enable: boolean): Promise<void> {
     await this.enqueue(async () => {
-      await this.writeRaw(this.buildHeader(USBDBG.FB_ENABLE, 4));
       const payload = new Uint8Array(4);
       new DataView(payload.buffer).setUint32(0, enable ? 1 : 0, true);
-      await this.writeRaw(payload);
+      await this.writeRaw(this.buildPacket(USBDBG.FB_ENABLE, payload));
     });
   }
 
@@ -488,7 +879,9 @@ export class OpenMVSerialDriver {
     const bytes = encoder.encode(script);
     await this.enqueue(async () => {
       await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
-      await this.writeRaw(bytes);
+      for (let offset = 0; offset < bytes.length; offset += 4096) {
+        await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
+      }
     });
   }
 
@@ -500,6 +893,7 @@ export class OpenMVSerialDriver {
 
   public async isScriptRunning(): Promise<boolean> {
     return this.enqueue(async () => {
+      this.flushRxBuffer();
       await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_RUNNING, 4));
       const data = await this.readExact(4, 800);
       return new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true) !== 0;
@@ -508,12 +902,11 @@ export class OpenMVSerialDriver {
 
   public async writeAttr(attrId: number, value: number): Promise<void> {
     await this.enqueue(async () => {
-      await this.writeRaw(this.buildHeader(USBDBG.ATTR_WRITE, 8));
       const payload = new Uint8Array(8);
       const view = new DataView(payload.buffer);
       view.setInt32(0, attrId, true);
       view.setInt32(4, value, true);
-      await this.writeRaw(payload);
+      await this.writeRaw(this.buildPacket(USBDBG.ATTR_WRITE, payload));
     });
   }
 
@@ -524,24 +917,17 @@ export class OpenMVSerialDriver {
   }
 
   public async pollTxBuffer(): Promise<string> {
-    return this.enqueue(async () => {
-      await this.writeRaw(this.buildHeader(USBDBG.TX_BUF_LEN, 4));
-      const lenBytes = await this.readExact(4, 600);
-      const len = new DataView(lenBytes.buffer, lenBytes.byteOffset, lenBytes.byteLength).getUint32(0, true);
-      if (len === 0 || len > 65536) return '';
-      await this.writeRaw(this.buildHeader(USBDBG.TX_BUF, len));
-      const textBytes = await this.readExact(len, 1000);
-      return new TextDecoder().decode(textBytes);
-    });
+    return this.enqueue(async () => this.pollTxBufferUnlocked());
   }
 
   /**
    * Buffered USB Framebuffer Read (`USBDBG_FRAME_SIZE` + `USBDBG_FRAME_DUMP`)
-   * Decodes JPEG compressed OpenMV streams, raw 16-bit RGB565, and 8-bit Grayscale frames.
+   * Decodes JPEG compressed OpenMV streams, raw 16-bit RGB565, 24-bit RGB888, and 8-bit Grayscale frames.
    */
   public async grabFrame(): Promise<DecodedOpenMVFrame | null> {
     return this.enqueue(async () => {
       const t0 = performance.now();
+      this.flushRxBuffer();
       await this.writeRaw(this.buildHeader(USBDBG.FRAME_SIZE, 12));
       const meta = await this.readExact(12, 800);
       const view = new DataView(meta.buffer, meta.byteOffset, meta.byteLength);
@@ -554,10 +940,17 @@ export class OpenMVSerialDriver {
       }
 
       let byteLength = 0;
-      let pixelFormat: 'JPEG' | 'RGB565' | 'GRAYSCALE' = 'JPEG';
+      let pixelFormat: 'JPEG' | 'RGB565' | 'RGB888' | 'GRAYSCALE' = 'JPEG';
       if (bpp >= 4) {
+        if (bpp > 2 * 1024 * 1024) {
+          this.flushRxBuffer();
+          return null;
+        }
         byteLength = bpp;
         pixelFormat = 'JPEG';
+      } else if (bpp === 3) {
+        byteLength = width * height * 3;
+        pixelFormat = 'RGB888';
       } else if (bpp === 2) {
         byteLength = width * height * 2;
         pixelFormat = 'RGB565';
@@ -567,13 +960,21 @@ export class OpenMVSerialDriver {
       }
 
       await this.writeRaw(this.buildHeader(USBDBG.FRAME_DUMP, byteLength));
-      const raw = await this.readExact(byteLength, 2000);
+      const raw = await this.readExact(byteLength, 2200);
       const transferMs = performance.now() - t0;
 
       if (pixelFormat === 'JPEG') {
-        const blob = new Blob([new Uint8Array(raw)], { type: 'image/jpeg' });
-        const bitmap = await createImageBitmap(blob);
-        return { width, height, pixelFormat, byteLength, transferMs, bitmap };
+        // Validate JPEG SOI marker (0xFF 0xD8) before decoding
+        if (raw.length < 4 || raw[0] !== 0xff || raw[1] !== 0xd8) {
+          return null;
+        }
+        try {
+          const blob = new Blob([new Uint8Array(raw)], { type: 'image/jpeg' });
+          const bitmap = await createImageBitmap(blob);
+          return { width, height, pixelFormat, byteLength, transferMs, bitmap };
+        } catch {
+          return null;
+        }
       }
 
       const rgba = new Uint8ClampedArray(width * height * 4);
@@ -587,6 +988,14 @@ export class OpenMVSerialDriver {
           rgba[outIdx] = (r5 * 255) / 31;
           rgba[outIdx + 1] = (g6 * 255) / 63;
           rgba[outIdx + 2] = (b5 * 255) / 31;
+          rgba[outIdx + 3] = 255;
+        }
+      } else if (pixelFormat === 'RGB888') {
+        for (let i = 0, p = 0; i < width * height; i++, p += 3) {
+          const outIdx = i * 4;
+          rgba[outIdx] = raw[p];
+          rgba[outIdx + 1] = raw[p + 1];
+          rgba[outIdx + 2] = raw[p + 2];
           rgba[outIdx + 3] = 255;
         }
       } else {

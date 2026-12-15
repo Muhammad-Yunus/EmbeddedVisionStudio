@@ -24,6 +24,7 @@ import {
   BrainCircuit,
   Sparkles,
   Layers,
+  ChevronDown,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
 
@@ -90,7 +91,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   onToggleAiPanel,
   onOpenPresets,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | 'deploy' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -558,16 +559,57 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <span>AI Assistant</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onDeployMainPy(false)}
-            disabled={isDeploying}
-            title="Deploy compiled 1:1 main.py directly into STM32H743 onboard flash"
-            className="h-[32px] px-3 rounded-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Rocket className="w-3.5 h-3.5 text-[#F3CC38]" />
-            <span>{isDeploying ? 'Deploying...' : 'Deploy'}</span>
-          </button>
+          <div className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => onDeployMainPy(false)}
+              disabled={isDeploying}
+              title="Write & verify main.py on STM32H743 flash (CRC32 + os.sync) and start live execution"
+              className="h-[32px] pl-3 pr-2 rounded-l-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Rocket className="w-3.5 h-3.5 text-[#F3CC38]" />
+              <span>{isDeploying ? 'Flashing...' : 'Deploy'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'deploy' ? null : 'deploy')}
+              disabled={isDeploying}
+              title="Deploy options (Live Run vs Software Reset Standalone)"
+              className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {openMenu === 'deploy' && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[11.5px] z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeployMainPy(false);
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328]"
+                >
+                  <div className="font-semibold">Deploy main.py &amp; Run Live</div>
+                  <div className="text-[10px] text-[#6B7280]">
+                    Write + CRC32 verify + os.sync() + keep USB stream active
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeployMainPy(true);
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328] border-t border-[#ECE7DC]"
+                >
+                  <div className="font-semibold">Deploy main.py &amp; Software Reset</div>
+                  <div className="text-[10px] text-[#6B7280]">
+                    Write + verify + USBDBG_SYS_RESET (boots standalone)
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
 
           {isScriptRunning ? (
             <button

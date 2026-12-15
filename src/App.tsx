@@ -187,6 +187,7 @@ export default function App() {
     showGridOverlay,
     showFpsOverlay,
     fbEnabled,
+    isDeploying,
   });
   controlsRef.current = {
     isStreamPaused,
@@ -195,6 +196,7 @@ export default function App() {
     showGridOverlay,
     showFpsOverlay,
     fbEnabled,
+    isDeploying,
   };
 
   // === Logs & Latest REPL Line (strictly real events, zero fabricated telemetry) ===
@@ -422,18 +424,41 @@ export default function App() {
 
       let fw = 'OpenMV';
       let arch = 'STM32H743VIT6';
-      let sensorName = 'Detected';
+      let sensorName = 'Unknown';
+      let isRunning = false;
+      const probeWarnings: string[] = [];
+
       try {
         fw = await driver.getFirmwareVersion();
+      } catch (e) {
+        probeWarnings.push(`FW: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
         arch = await driver.getArchString();
+      } catch (e) {
+        probeWarnings.push(`ARCH: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
         sensorName = await driver.getSensorId();
+      } catch (e) {
+        probeWarnings.push(`SENSOR: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
+        isRunning = await driver.isScriptRunning();
+      } catch {
+        // non-fatal
+      }
+      // Always enable framebuffer independently so a sensor/arch probe timeout never skips FB_ENABLE
+      try {
         await driver.setFramebufferEnable(controlsRef.current.fbEnabled);
-      } catch (probeErr) {
+      } catch (e) {
+        probeWarnings.push(`FB_ENABLE: ${e instanceof Error ? e.message : String(e)}`);
+      }
+
+      if (probeWarnings.length > 0) {
         appendLog(
           'system',
-          `USBDBG handshake warning: ${
-            probeErr instanceof Error ? probeErr.message : String(probeErr)
-          }. Board may be in MicroPython REPL mode.`,
+          `USBDBG probe notice (${probeWarnings.join(' | ')}). If all probes failed, ensure board runs OpenMV VCP firmware or switch to MicroPython REPL mode.`,
           'error'
         );
       }
@@ -445,10 +470,16 @@ export default function App() {
         sensorName,
         usbVid,
         usbPid,
-        scriptRunning: false,
+        scriptRunning: isRunning,
       });
       setConnectionMode('openmv-vcp');
-      appendLog('serial', `USB VCP connected (${portLabel}) · ${arch} · FW ${fw} · Sensor: ${sensorName}`, 'rx');
+      appendLog(
+        'serial',
+        `USB VCP connected (${portLabel}) · ${arch} · FW ${fw} · Sensor: ${sensorName} · Script: ${
+          isRunning ? 'RUNNING' : 'IDLE'
+        }`,
+        'rx'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       appendLog('system', `OpenMV USB VCP connection failed: ${msg}`, 'error');
@@ -561,11 +592,24 @@ export default function App() {
 
     // Producer loop: continuously pulls stdout & JPEG/RGB565 frames over USB into buffered staging slot
     const usbReaderLoop = async () => {
+      let consecutiveErrors = 0;
+      let lastErrorLogAt = 0;
+
       while (active && driver.isConnected()) {
+        // Pause background polling cleanly during flash deploy so TX_BUF verification is never interleaved
+        if (controlsRef.current.isDeploying) {
+          await new Promise((r) => setTimeout(r, 60));
+          continue;
+        }
+
         try {
           const txText = await driver.pollTxBuffer();
           if (txText) {
-            appendLog('serial', txText, 'rx');
+            appendLog(
+              'serial',
+              txText,
+              txText.includes('Traceback') || txText.includes('Error:') ? 'error' : 'rx'
+            );
           }
 
           if (controlsRef.current.fbEnabled && !controlsRef.current.isStreamPaused) {
@@ -578,10 +622,21 @@ export default function App() {
               bufferedUsbFrameRef.current = frame;
             }
           }
-        } catch {
-          await new Promise((r) => setTimeout(r, 100));
+          consecutiveErrors = 0;
+        } catch (err) {
+          consecutiveErrors += 1;
+          const now = performance.now();
+          if (consecutiveErrors >= 5 && now - lastErrorLogAt > 8000) {
+            lastErrorLogAt = now;
+            appendLog(
+              'system',
+              `USB VCP polling warning: ${err instanceof Error ? err.message : String(err)}`,
+              'error'
+            );
+          }
+          await new Promise((r) => setTimeout(r, 120));
         }
-        await new Promise((r) => setTimeout(r, 4));
+        await new Promise((r) => setTimeout(r, 8));
       }
     };
 
@@ -682,10 +737,28 @@ export default function App() {
     if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
       try {
         await driver.stopScript();
+        await new Promise((r) => setTimeout(r, 60));
         await driver.setFramebufferEnable(fbEnabled);
         await driver.execScript(activeCode);
-        setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
-        appendLog('system', `Executed MicroPython graph script (${activeCode.length} bytes) on STM32H743.`, 'info');
+        await new Promise((r) => setTimeout(r, 180));
+
+        const running = await driver.isScriptRunning().catch(() => true);
+        const startupTx = await driver.pollTxBuffer().catch(() => '');
+        setDeviceInfo((d) => ({ ...d, scriptRunning: running }));
+        appendLog(
+          'system',
+          `Executed MicroPython script (${activeCode.length} bytes) on STM32H743 (status: ${
+            running ? 'RUNNING' : 'STOPPED/EXITED'
+          }).`,
+          running ? 'info' : 'error'
+        );
+        if (startupTx.trim()) {
+          appendLog(
+            'serial',
+            startupTx,
+            startupTx.includes('Traceback') || startupTx.includes('Error') ? 'error' : 'rx'
+          );
+        }
       } catch (err) {
         appendLog('system', `Script execution failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       }
@@ -701,6 +774,42 @@ export default function App() {
       appendLog(
         'system',
         'No STM32H743 board connected. Click Connect -> OpenMV USB VCP or MicroPython REPL to execute script on hardware.',
+        'error'
+      );
+    }
+  };
+
+  const handleQuickCameraPreview = async () => {
+    const driver = serialDriverRef.current;
+    if (connectionMode !== 'openmv-vcp' || !driver.isConnected()) {
+      appendLog('system', 'Connect WeAct STM32H743 via OpenMV USB VCP first to stream camera frames.', 'error');
+      return;
+    }
+    const previewScript = [
+      'import sensor, time',
+      'sensor.reset()',
+      'sensor.set_pixformat(sensor.RGB565)',
+      'sensor.set_framesize(sensor.QVGA)',
+      'sensor.skip_frames(time=1200)',
+      'clock = time.clock()',
+      'print("[EVS] Live camera test started (QVGA RGB565)")',
+      'while True:',
+      '    clock.tick()',
+      '    img = sensor.snapshot()',
+    ].join('\n');
+    try {
+      setFbEnabled(true);
+      setIsStreamPaused(false);
+      await driver.stopScript();
+      await new Promise((r) => setTimeout(r, 60));
+      await driver.setFramebufferEnable(true);
+      await driver.execScript(previewScript);
+      setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
+      appendLog('system', 'Started live OpenMV camera stream test (QVGA RGB565 + USBDBG_FB_ENABLE=1).', 'info');
+    } catch (err) {
+      appendLog(
+        'system',
+        `Live camera test failed: ${err instanceof Error ? err.message : String(err)}`,
         'error'
       );
     }
@@ -734,19 +843,38 @@ export default function App() {
     }
 
     setIsDeploying(true);
+    controlsRef.current.isDeploying = true;
     try {
+      appendLog(
+        'system',
+        `Writing & verifying main.py (${new TextEncoder().encode(activeCode).length} bytes) on STM32H743 flash...`,
+        'info'
+      );
       const res = await driver.deployMainPy(activeCode, {
         rebootAfterDeploy,
         runImmediately: !rebootAfterDeploy && connectionMode === 'openmv-vcp',
+        enableFb: controlsRef.current.fbEnabled,
       });
-      setDeviceInfo((d) => ({ ...d, scriptRunning: !rebootAfterDeploy }));
+      setDeviceInfo((d) => ({ ...d, scriptRunning: res.scriptRunning }));
+      const crcHex = `0x${res.crc32.toString(16).toUpperCase().padStart(8, '0')}`;
       appendLog(
         'system',
-        `Deployed main.py (${res.bytesWritten} bytes) to STM32H743 flash via ${res.method}${
-          rebootAfterDeploy ? ' + soft reboot.' : ' and started execution.'
+        `Verified flash write: ${res.filePath} (${res.bytesWritten} B, CRC32=${crcHex}) via ${res.method}.${
+          res.resetTriggered
+            ? ' Software reset triggered — board is now booting main.py standalone.'
+            : res.scriptRunning
+              ? ' Script is RUNNING live on STM32H743.'
+              : ' Saved to flash, but script exited immediately — check Serial Monitor for Python error.'
         }`,
-        'info'
+        res.resetTriggered || res.scriptRunning ? 'info' : 'error'
       );
+      if (res.startupOutput) {
+        appendLog(
+          'serial',
+          res.startupOutput,
+          res.startupOutput.includes('Traceback') || res.startupOutput.includes('Error') ? 'error' : 'rx'
+        );
+      }
     } catch (err) {
       appendLog(
         'system',
@@ -754,6 +882,7 @@ export default function App() {
         'error'
       );
     } finally {
+      controlsRef.current.isDeploying = false;
       setIsDeploying(false);
     }
   };
@@ -762,7 +891,7 @@ export default function App() {
     const driver = serialDriverRef.current;
     if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
       await driver.sysReset().catch(() => {});
-      appendLog('system', 'Issued USBDBG_SYS_RESET to STM32H743.', 'info');
+      appendLog('system', 'Issued USBDBG_SYS_RESET (NVIC_SystemReset) to STM32H743.', 'info');
     } else if (connectionMode === 'micropython-repl' && driver.isConnected()) {
       await driver.sendReplText('\x03\x04').catch(() => {});
       appendLog('system', 'Issued MicroPython soft reset (Ctrl-D) to STM32H743.', 'info');
@@ -1470,22 +1599,37 @@ export default function App() {
             };
           }
           setIsDeploying(true);
+          controlsRef.current.isDeploying = true;
           try {
             const res = await driver.deployMainPy(activeCode, {
               rebootAfterDeploy: action.rebootAfterDeploy,
               runImmediately: !action.rebootAfterDeploy && connectionMode === 'openmv-vcp',
+              enableFb: controlsRef.current.fbEnabled,
             });
-            setDeviceInfo((d) => ({ ...d, scriptRunning: !action.rebootAfterDeploy }));
-            const msg = `Flashed main.py (${res.bytesWritten} B) via ${res.method}${
-              action.rebootAfterDeploy ? ' + standalone reboot.' : ' & started execution.'
+            setDeviceInfo((d) => ({ ...d, scriptRunning: res.scriptRunning }));
+            const crcHex = `0x${res.crc32.toString(16).toUpperCase().padStart(8, '0')}`;
+            const msg = `Verified flash: ${res.filePath} (${res.bytesWritten} B, CRC32=${crcHex}) via ${res.method}${
+              res.resetTriggered
+                ? ' + software reset (standalone boot).'
+                : res.scriptRunning
+                  ? ' & running live.'
+                  : ' (script exited — cek Serial Monitor).'
             }`;
-            appendLog('system', `[AI Assistant] ${msg}`, 'info');
-            return { ok: true, message: msg };
+            appendLog('system', `[AI Assistant] ${msg}`, res.resetTriggered || res.scriptRunning ? 'info' : 'error');
+            if (res.startupOutput) {
+              appendLog(
+                'serial',
+                res.startupOutput,
+                res.startupOutput.includes('Traceback') ? 'error' : 'rx'
+              );
+            }
+            return { ok: true, message: res.startupOutput ? `${msg}\n${res.startupOutput}` : msg };
           } catch (err) {
             const errMsg = err instanceof Error ? err.message : String(err);
             appendLog('system', `Deploy main.py failed: ${errMsg}`, 'error');
             return { ok: false, message: errMsg };
           } finally {
+            controlsRef.current.isDeploying = false;
             setIsDeploying(false);
           }
         }
@@ -1777,6 +1921,8 @@ export default function App() {
             onConnectOpenMV={handleConnectOpenMV}
             onConnectUvcCamera={handleConnectUvcCamera}
             onDisconnect={handleDisconnect}
+            onQuickCameraPreview={handleQuickCameraPreview}
+            hasCameraNode={nodes.some((n) => n.type === 'camera_input' || n.type === 'frame_grabber')}
             uvcDevices={uvcDevices}
             onRefreshUvcDevices={handleRefreshUvcDevices}
             onClosePanel={() => setShowRightPanel(false)}

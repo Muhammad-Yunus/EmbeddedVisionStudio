@@ -176,7 +176,7 @@ TARGET HARDWARE: WeAct Studio STM32H743VIT6 CoreBoard V1.0 (OpenMV Firmware v4.4
 - MicroSD Storage (SDMMC1 4-bit): PC8(D0), PC9(D1), PC10(D2), PC11(D3), PC12(CK), PD2(CMD), mounted at /sd.
 - User I/O & Actuators:
   * User Blue LED: PE3 (active high)
-  * User Push Button K1: PC13 (PULL_UP)
+  * User Push Button K1: PC13 (PULL_DOWN, Active High to +3.3V; supports triggerMode='momentary' or 'toggle')
   * PWM Buzzer: PB13 (TIM1_CH1N)
   * Servo / Gimbal PWM: PB0 (TIM3_CH3, 50Hz)
   * ADC1 16-bit Analog Input: PA0

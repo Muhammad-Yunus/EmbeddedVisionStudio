@@ -45,6 +45,12 @@ function sanitizePinName(pin: string): string {
   return clean;
 }
 
+const PY_PIN_RESOLVER = `def _p(n):
+    try:
+        return pyb.Pin(n)
+    except ValueError:
+        return pyb.Pin(getattr(pyb.Pin.cpu, n[1:] if len(n) >= 3 and n[0] == "P" else n))`;
+
 export async function readGpioPinHardware(
   driver: OpenMVSerialDriver,
   pinName: string
@@ -52,8 +58,10 @@ export async function readGpioPinHardware(
   const pin = sanitizePinName(pinName);
   const script = `
 import pyb, ujson
+${PY_PIN_RESOLVER}
 try:
-    p = pyb.Pin("${pin}", pyb.Pin.IN)
+    p = _p("${pin}")
+    p.init(pyb.Pin.IN)
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "pin": "${pin}", "value": int(p.value())}))
 except Exception as e:
     print("__OMV_IO__:" + ujson.dumps({"ok": False, "pin": "${pin}", "value": 0, "error": str(e)}))
@@ -69,8 +77,10 @@ export async function writeGpioPinHardware(
   const pin = sanitizePinName(pinName);
   const script = `
 import pyb, ujson
+${PY_PIN_RESOLVER}
 try:
-    p = pyb.Pin("${pin}", pyb.Pin.OUT_PP)
+    p = _p("${pin}")
+    p.init(pyb.Pin.OUT_PP)
     p.value(${value})
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "pin": "${pin}", "value": int(p.value())}))
 except Exception as e:
@@ -86,8 +96,9 @@ export async function readAdcPinHardware(
   const pin = sanitizePinName(pinName);
   const script = `
 import pyb, ujson
+${PY_PIN_RESOLVER}
 try:
-    adc = pyb.ADC(pyb.Pin("${pin}"))
+    adc = pyb.ADC(_p("${pin}"))
     raw = int(adc.read())
     mv = int((raw * 3300) / 4095)
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "pin": "${pin}", "raw": raw, "millivolts": mv}))
@@ -112,9 +123,10 @@ export async function writePwmPinHardware(
   const safeDuty = Math.max(0, Math.min(100, Math.round(dutyPct)));
   const script = `
 import pyb, ujson
+${PY_PIN_RESOLVER}
 try:
     tim = pyb.Timer(${safeTimer}, freq=${safeFreq})
-    ch = tim.channel(${safeCh}, pyb.Timer.PWM, pin=pyb.Pin("${pin}"))
+    ch = tim.channel(${safeCh}, pyb.Timer.PWM, pin=_p("${pin}"))
     ch.pulse_width_percent(${safeDuty})
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "pin": "${pin}", "freqHz": ${safeFreq}, "dutyPct": ${safeDuty}}))
 except Exception as e:

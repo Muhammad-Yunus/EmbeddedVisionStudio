@@ -231,6 +231,8 @@ export function compileFlowGraphToMicroPython(
   let needsPolyHelper = false;
   let needsLineCrossHelper = false;
   let needsPoseEdges = false;
+  let needsPinHelper = false;
+  let hasBlockingFrameSource = false;
 
   for (const n of orderedNodes) {
     switch (n.type) {
@@ -238,8 +240,13 @@ export function compileFlowGraphToMicroPython(
       case 'frame_grabber':
         imports.add('sensor');
         imports.add('image');
+        hasBlockingFrameSource = true;
         break;
       case 'video_reader':
+        imports.add('image');
+        imports.add('os');
+        hasBlockingFrameSource = true;
+        break;
       case 'image_file_loader':
         imports.add('image');
         imports.add('os');
@@ -326,14 +333,17 @@ export function compileFlowGraphToMicroPython(
         break;
       case 'uart_serial':
       case 'can_bus':
+      case 'dac_output':
+        imports.add('pyb');
+        break;
       case 'onboard_led':
       case 'push_button':
       case 'pwm_buzzer':
       case 'servo_controller':
       case 'gpio_pin':
       case 'adc_input':
-      case 'dac_output':
         imports.add('pyb');
+        needsPinHelper = true;
         break;
       default:
         break;
@@ -446,6 +456,23 @@ export function compileFlowGraphToMicroPython(
     lines.push('_POSE_EDGES = ((0,1),(0,2),(1,3),(2,4),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),(11,13),(13,15),(12,14),(14,16))');
   }
 
+  if (needsPinHelper) {
+    lines.push('');
+    lines.push('# === STM32H743 Universal Pin Resolver (Board Alias + Pin.cpu Fallback) ===');
+    lines.push('def _open_pin(name, mode=None, pull=None):');
+    lines.push('    try:');
+    lines.push('        _p = pyb.Pin(name)');
+    lines.push('    except ValueError:');
+    lines.push('        _cpu = name[1:] if len(name) >= 3 and name[0] == "P" else name');
+    lines.push('        _p = pyb.Pin(getattr(pyb.Pin.cpu, _cpu))');
+    lines.push('    if mode is not None:');
+    lines.push('        if pull is not None:');
+    lines.push('            _p.init(mode, pull)');
+    lines.push('        else:');
+    lines.push('            _p.init(mode)');
+    lines.push('    return _p');
+  }
+
   // 5. Emit 1:1 Hardware & Model Initialization Blocks per Node
   lines.push('');
   lines.push('# === Peripheral & Model Initialization ===');
@@ -472,6 +499,7 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('sensor.skip_frames(time=2000)');
         initChunk.push(`sensor.set_auto_gain(${autoGain})`);
         initChunk.push('sensor.set_auto_whitebal(False)');
+        initChunk.push('print("[EVS] Camera ready — streaming frames")');
         sensorAlreadyInit = true;
         break;
       }
@@ -482,6 +510,7 @@ export function compileFlowGraphToMicroPython(
           initChunk.push('sensor.set_pixformat(sensor.RGB565)');
           initChunk.push('sensor.set_framesize(sensor.QQVGA)');
           initChunk.push(`sensor.skip_frames(time=${pyNum(node.params.skipFramesMs, 2000)})`);
+          initChunk.push('print("[EVS] Camera ready — frame grabber armed")');
           sensorAlreadyInit = true;
         }
         break;
@@ -658,15 +687,20 @@ export function compileFlowGraphToMicroPython(
       }
       case 'onboard_led': {
         const pin = safePin(node.params.pin, 'PE3');
+        const activeHigh = node.params.activeHigh !== false;
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`led_${v} = pyb.Pin("${pin}", pyb.Pin.OUT_PP)`);
+        initChunk.push(`led_${v} = _open_pin("${pin}", pyb.Pin.OUT_PP)`);
+        initChunk.push(`led_${v}.value(${activeHigh ? '0' : '1'})`);
         break;
       }
       case 'push_button': {
         const pin = safePin(node.params.pin, 'PC13');
-        const pull = String(node.params.pullMode ?? 'PULL_UP').replace(/[^A-Z0-9_]/g, '') || 'PULL_UP';
+        // WeAct Studio STM32H743VIT6 Key K1 (PC13) is Active-HIGH to +3.3V -> PULL_DOWN default
+        const pull = String(node.params.pullMode ?? 'PULL_DOWN').replace(/[^A-Z0-9_]/g, '') || 'PULL_DOWN';
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`btn_${v} = pyb.Pin("${pin}", pyb.Pin.IN, pyb.Pin.${pull})`);
+        initChunk.push(`btn_${v} = _open_pin("${pin}", pyb.Pin.IN, pyb.Pin.${pull})`);
+        initChunk.push(`btn_raw_${v}, btn_stable_${v}, btn_latched_${v} = False, False, False`);
+        initChunk.push(`btn_t_${v} = time.ticks_ms()`);
         break;
       }
       case 'pwm_buzzer': {
@@ -675,7 +709,7 @@ export function compileFlowGraphToMicroPython(
         const freq = pyNum(node.params.freqHz, 2400);
         initChunk.push(`# @init ${node.id} (${node.title})`);
         initChunk.push(`pwm_tim_${v} = pyb.Timer(${tim}, freq=${freq})`);
-        initChunk.push(`pwm_ch_${v} = pwm_tim_${v}.channel(1, pyb.Timer.PWM, pin=pyb.Pin("${pin}"))`);
+        initChunk.push(`pwm_ch_${v} = pwm_tim_${v}.channel(1, pyb.Timer.PWM, pin=_open_pin("${pin}"))`);
         initChunk.push(`pwm_ch_${v}.pulse_width_percent(0)`);
         break;
       }
@@ -685,7 +719,7 @@ export function compileFlowGraphToMicroPython(
         const ch = pyNum(node.params.channel, 3);
         initChunk.push(`# @init ${node.id} (${node.title})`);
         initChunk.push(`servo_tim_${v} = pyb.Timer(${tim}, freq=50)`);
-        initChunk.push(`servo_ch_${v} = servo_tim_${v}.channel(${ch}, pyb.Timer.PWM, pin=pyb.Pin("${pin}"))`);
+        initChunk.push(`servo_ch_${v} = servo_tim_${v}.channel(${ch}, pyb.Timer.PWM, pin=_open_pin("${pin}"))`);
         initChunk.push(`servo_ch_${v}.pulse_width_percent(7.5)`);
         break;
       }
@@ -693,13 +727,13 @@ export function compileFlowGraphToMicroPython(
         const pin = safePin(node.params.pin, 'PE13');
         const mode = String(node.params.mode ?? 'OUT_PP').replace(/[^A-Z0-9_]/g, '') || 'OUT_PP';
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`gpio_${v} = pyb.Pin("${pin}", pyb.Pin.${mode})`);
+        initChunk.push(`gpio_${v} = _open_pin("${pin}", pyb.Pin.${mode})`);
         break;
       }
       case 'adc_input': {
         const pin = safePin(node.params.pin, 'PA0');
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`adc_${v} = pyb.ADC(pyb.Pin("${pin}"))`);
+        initChunk.push(`adc_${v} = pyb.ADC(_open_pin("${pin}"))`);
         break;
       }
       case 'dac_output': {
@@ -741,6 +775,7 @@ export function compileFlowGraphToMicroPython(
   // 6. Emit 1:1 Main Real-Time Pipeline Loop (all 56 block types in topological order)
   lines.push('');
   lines.push('# === Main Real-Time Execution Pipeline (1:1 OpenMV 4.4.1 Flow Graph) ===');
+  lines.push('print("[EVS] Pipeline started on STM32H743")');
   lines.push('while True:');
   lines.push('    clock.tick()');
   lines.push('    frame_idx += 1');
@@ -1451,8 +1486,23 @@ export function compileFlowGraphToMicroPython(
       }
       case 'push_button': {
         const out = outVar(node.id, 'pressed');
-        const pullUp = String(node.params.pullMode ?? 'PULL_UP') === 'PULL_UP';
-        body.push(`    ${out} = (btn_${v}.value() == ${pullUp ? '0' : '1'})`);
+        const pullUp = String(node.params.pullMode ?? 'PULL_DOWN') === 'PULL_UP';
+        const debounceMs = Math.max(0, pyNum(node.params.debounceMs, 30));
+        const isToggle = String(node.params.triggerMode ?? 'momentary') === 'toggle';
+        body.push(`    _raw_${v} = (btn_${v}.value() == ${pullUp ? '0' : '1'})`);
+        body.push(`    _now_${v} = time.ticks_ms()`);
+        body.push(`    if _raw_${v} != btn_raw_${v}:`);
+        body.push(`        btn_raw_${v} = _raw_${v}`);
+        body.push(`        btn_t_${v} = _now_${v}`);
+        body.push(`    if time.ticks_diff(_now_${v}, btn_t_${v}) >= ${debounceMs} and btn_stable_${v} != btn_raw_${v}:`);
+        body.push(`        btn_stable_${v} = btn_raw_${v}`);
+        if (isToggle) {
+          body.push(`        if btn_stable_${v}:`);
+          body.push(`            btn_latched_${v} = not btn_latched_${v}`);
+          body.push(`    ${out} = btn_latched_${v}`);
+        } else {
+          body.push(`    ${out} = btn_stable_${v}`);
+        }
         break;
       }
       case 'pwm_buzzer': {
@@ -1564,6 +1614,10 @@ export function compileFlowGraphToMicroPython(
       initStart: existing?.initStart,
       initEnd: existing?.initEnd,
     };
+  }
+
+  if (!hasBlockingFrameSource) {
+    lines.push('    time.sleep_ms(10)');
   }
 
   return {

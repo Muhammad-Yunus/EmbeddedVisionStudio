@@ -798,7 +798,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     width: 174,
     inputs: [],
     outputs: [{ id: 'pressed', label: 'state', dataType: 'boolean' }],
-    defaultParams: { pin: 'PC13', pullMode: 'PULL_UP', debounceMs: 30 },
+    defaultParams: { pin: 'PC13', pullMode: 'PULL_DOWN', triggerMode: 'momentary', debounceMs: 30 },
     boundPins: ['PC13'],
   },
   {
@@ -1097,7 +1097,7 @@ export const INITIAL_FLOW_NODES: FlowNode[] = [
     width: 172,
     inputs: [],
     outputs: [{ id: 'pressed', label: 'state', dataType: 'boolean' }],
-    params: { pin: 'PC13', pullMode: 'PULL_UP', debounceMs: 30 },
+    params: { pin: 'PC13', pullMode: 'PULL_DOWN', triggerMode: 'momentary', debounceMs: 30 },
     boundPins: ['PC13'],
   },
   {
