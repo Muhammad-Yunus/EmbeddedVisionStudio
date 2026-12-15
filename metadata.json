@@ -1,6 +1,6 @@
 {
   "name": "WeAct OpenMV Studio",
   "description": "Production visual flow IDE, STM32H743VIT6 pinout configurator, digital twin viewer, and live USB video & serial debugger for OpenMV.",
-  "requestFramePermissions": ["camera"],
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

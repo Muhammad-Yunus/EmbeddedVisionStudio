@@ -628,7 +628,11 @@ export default function App() {
         await handleRefreshUvcDevices();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        appendLog('system', `USB UVC capture failed: ${msg}`, 'error');
+        appendLog(
+          'system',
+          `Webcam / UVC capture failed: ${msg}. Ensure camera access is allowed in this browser tab.`,
+          'error'
+        );
       }
     },
     [handleDisconnect, appendLog, handleRefreshUvcDevices]

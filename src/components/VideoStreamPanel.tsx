@@ -337,7 +337,9 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
                 onClick={() => {
                   const next = !showSettings;
                   setShowSettings(next);
-                  if (next) onRefreshUvcDevices();
+                  if (next && connectionMode === 'uvc-camera') {
+                    onRefreshUvcDevices();
+                  }
                 }}
                 title="USB Capture Source Settings"
                 className={`w-8 h-7 rounded-md border flex items-center justify-center transition-colors ${
@@ -353,7 +355,7 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
 
           {showSettings && (
             <div className="mt-3 pt-2.5 border-t border-[#ECE7DC] space-y-2 text-[11px]">
-              <div className="font-semibold text-[#1F2328]">USB Capture Interface</div>
+              <div className="font-semibold text-[#1F2328]">Video Stream Source</div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
@@ -369,7 +371,7 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
                   className="px-2 py-1.5 rounded-md border border-[#D8D1C2] bg-[#FBF9F1] hover:bg-[#FEF6D0] text-[#1F2328] font-medium flex items-center justify-center gap-1"
                 >
                   <Video className="w-3.5 h-3.5 text-[#0284C7]" />
-                  <span>USB UVC Cam</span>
+                  <span>Webcam / UVC</span>
                 </button>
               </div>
               {uvcDevices.length > 0 && (
@@ -434,7 +436,7 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
                     onClick={() => onConnectUvcCamera(selectedUvcId || undefined)}
                     className="px-2.5 py-1.5 rounded-md bg-[#2A2F3A] hover:bg-[#353B48] text-[#E2E8F0] border border-[#3F4654] text-[11px] font-medium transition-colors"
                   >
-                    USB UVC Video
+                    Webcam / UVC
                   </button>
                 </div>
               </div>
