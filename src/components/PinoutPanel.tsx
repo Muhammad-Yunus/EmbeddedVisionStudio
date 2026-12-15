@@ -357,7 +357,7 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               [SPI4 · PE10–PE14]
             </text>
             <polyline
-              points={`274,19 258,19 258,${pcbY + 60} ${pcbX + pcbW - 36},${pcbY + 60}`}
+              points={`274,19 258,19 258,${pcbY + 64} ${pcbX + 146},${pcbY + 64}`}
               fill="none"
               stroke="#8A8477"
               strokeWidth="0.7"
@@ -540,12 +540,45 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
               })}
             </g>
 
-            {/* === 0.96" TFT SILKSCREEN AREA & FPC SLOT (Exact IMG_42334e22 proportions) === */}
+            {/* === 0.96" ST7735S TFT DIGITAL TWIN (Full 4-Corner White Bracket Footprint) === */}
             <g>
-              {/* Thick white top & bottom horizontal mounting bars */}
-              <rect x={pcbX + 34} y={pcbY + 41} width="84" height="2.6" fill="#E8E4D8" />
-              <rect x={pcbX + 34} y={pcbY + 86} width="84" height="2.6" fill="#E8E4D8" />
-              {/* Corner L-brackets */}
+              {/* Real 0.96" ST7735S 160x80 Digital Twin LCD Framebuffer sized to full white 4-corner border */}
+              <g
+                onClick={() => setShowLcdZoom((v) => !v)}
+                className="cursor-pointer"
+              >
+                <title>
+                  {`0.96" ST7735 Digital Twin (${lcdTwinStatus.summaryText}) — Click to expand 2× LCD preview`}
+                </title>
+                <rect
+                  x={pcbX + 31}
+                  y={pcbY + 39}
+                  width="114"
+                  height="51.5"
+                  rx="1.5"
+                  fill="#090B0E"
+                  stroke={lcdTwinStatus.hasLcdNode && lcdTwinStatus.backlightOn ? '#38BDF8' : '#2E3440'}
+                  strokeWidth={lcdTwinStatus.hasLcdNode ? '0.9' : '0.65'}
+                />
+                <foreignObject
+                  x={pcbX + 32.5}
+                  y={pcbY + 40.5}
+                  width="111"
+                  height="48.5"
+                >
+                  <div className="w-full h-full overflow-hidden rounded-[1px] bg-black">
+                    <canvas
+                      ref={pcbLcdCanvasRef}
+                      width={160}
+                      height={80}
+                      style={{ imageRendering: 'pixelated' }}
+                      className="w-full h-full block"
+                    />
+                  </div>
+                </foreignObject>
+              </g>
+
+              {/* 4-Corner White Silkscreen L-Brackets Framing the LCD Module */}
               <path
                 d={`M ${pcbX + 30} ${pcbY + 45} L ${pcbX + 30} ${pcbY + 38} L ${pcbX + 37} ${pcbY + 38}`}
                 fill="none"
@@ -570,60 +603,6 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                 stroke="#E8E4D8"
                 strokeWidth="1.2"
               />
-
-              {/* Real 0.96" ST7735S 160x80 Digital Twin LCD Framebuffer */}
-              <g
-                onClick={() => setShowLcdZoom((v) => !v)}
-                className="cursor-pointer"
-              >
-                <title>
-                  {`0.96" ST7735 Digital Twin (${lcdTwinStatus.summaryText}) — Click to expand 2× LCD preview`}
-                </title>
-                <rect
-                  x={pcbX + 34}
-                  y={pcbY + 44.5}
-                  width="84"
-                  height="40.5"
-                  rx="1.5"
-                  fill="#090B0E"
-                  stroke={lcdTwinStatus.hasLcdNode && lcdTwinStatus.backlightOn ? '#38BDF8' : '#2E3440'}
-                  strokeWidth={lcdTwinStatus.hasLcdNode ? '0.9' : '0.6'}
-                />
-                <foreignObject
-                  x={pcbX + 35}
-                  y={pcbY + 45.5}
-                  width="82"
-                  height="38.5"
-                >
-                  <div className="w-full h-full overflow-hidden rounded-[1px] bg-black">
-                    <canvas
-                      ref={pcbLcdCanvasRef}
-                      width={160}
-                      height={80}
-                      style={{ imageRendering: 'pixelated' }}
-                      className="w-full h-full block"
-                    />
-                  </div>
-                </foreignObject>
-              </g>
-
-              {/* Vertical FPC Ribbon Slot Cutout on Right (Exact WeAct V1.0 signature feature) */}
-              <rect
-                x={pcbX + 123}
-                y={pcbY + 45}
-                width="5.2"
-                height="36"
-                rx="2.4"
-                fill="#52504A"
-                stroke="#3A3832"
-                strokeWidth="0.7"
-              />
-              <text x={pcbX + 137} y={pcbY + 61} textAnchor="middle" className="fill-[#C4C0B5] text-[5.2px] font-mono">
-                V1.0
-              </text>
-              <text x={pcbX + 137} y={pcbY + 68} textAnchor="middle" className="fill-[#C4C0B5] text-[5px] font-mono">
-                WeAct
-              </text>
             </g>
 
             {/* === STM32H743VIT6 LQFP100 IC PACKAGE (Exact IMG_42334e22 size & center placement) === */}
