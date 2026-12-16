@@ -14,6 +14,19 @@ import {
   WEACT_STM32H743_HARDWARE_SPEC,
 } from './src/ai/studioKnowledge';
 import type { PinCategory } from './src/types/studio';
+import {
+  activateProject,
+  createProject,
+  deleteProject,
+  duplicateProject,
+  getActiveProject,
+  getDatabaseStats,
+  getProjectById,
+  getProjectsDb,
+  isValidProjectId,
+  listProjects,
+  updateProject,
+} from './server/projectsDb';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -522,16 +535,229 @@ async function generateWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promi
 // ============================================================================
 
 async function startServer() {
+  // Initialize server-side SQLite database & seed default project on startup
+  getProjectsDb();
+
   const app = express();
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    const dbStats = getDatabaseStats();
+    res.json({
+      ok: true,
+      database: dbStats.engine,
+      projectCount: dbStats.projectCount,
+    });
+  });
+
+  // ============================================================================
+  // Server-Side SQLite Project Persistence API (/api/projects)
+  // ============================================================================
+
+  app.get('/api/projects', (_req: Request, res: Response) => {
+    try {
+      const projects = listProjects();
+      const active = projects.find((p) => p.isActive) ?? projects[0] ?? null;
+      res.json({
+        projects,
+        activeProjectId: active?.id ?? null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to list projects: ${msg}` });
+    }
+  });
+
+  app.get('/api/projects/active', (_req: Request, res: Response) => {
+    try {
+      const project = getActiveProject();
+      res.json({ project });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to load active project: ${msg}` });
+    }
+  });
+
+  app.get('/api/projects/:id', (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      if (!isValidProjectId(id)) {
+        res.status(400).json({ error: 'Invalid project ID format.' });
+        return;
+      }
+      const project = getProjectById(id);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.json({ project });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to fetch project: ${msg}` });
+    }
+  });
+
+  app.post('/api/projects', (req: Request, res: Response) => {
+    try {
+      const body = req.body as Record<string, unknown> | null;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+        res.status(400).json({ error: 'Project name is required.' });
+        return;
+      }
+      if (body.nodes !== undefined && !Array.isArray(body.nodes)) {
+        res.status(400).json({ error: 'Field nodes must be an array.' });
+        return;
+      }
+      if (body.edges !== undefined && !Array.isArray(body.edges)) {
+        res.status(400).json({ error: 'Field edges must be an array.' });
+        return;
+      }
+      if (body.pins !== undefined && !Array.isArray(body.pins)) {
+        res.status(400).json({ error: 'Field pins must be an array.' });
+        return;
+      }
+
+      const project = createProject({
+        name: body.name,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        board: typeof body.board === 'string' ? body.board : undefined,
+        presetId: typeof body.presetId === 'string' || body.presetId === null ? body.presetId : undefined,
+        nodes: body.nodes as never,
+        edges: body.edges as never,
+        pins: body.pins as never,
+        softwareModules: Array.isArray(body.softwareModules) ? (body.softwareModules as string[]) : undefined,
+        customCode: typeof body.customCode === 'string' || body.customCode === null ? body.customCode : undefined,
+        activate: typeof body.activate === 'boolean' ? body.activate : true,
+      });
+      res.status(201).json({ project });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to create project: ${msg}` });
+    }
+  });
+
+  app.put('/api/projects/:id', (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      if (!isValidProjectId(id)) {
+        res.status(400).json({ error: 'Invalid project ID format.' });
+        return;
+      }
+      const body = req.body as Record<string, unknown> | null;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      if (body.nodes !== undefined && !Array.isArray(body.nodes)) {
+        res.status(400).json({ error: 'Field nodes must be an array.' });
+        return;
+      }
+      if (body.edges !== undefined && !Array.isArray(body.edges)) {
+        res.status(400).json({ error: 'Field edges must be an array.' });
+        return;
+      }
+      if (body.pins !== undefined && !Array.isArray(body.pins)) {
+        res.status(400).json({ error: 'Field pins must be an array.' });
+        return;
+      }
+
+      const updated = updateProject(id, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        board: typeof body.board === 'string' ? body.board : undefined,
+        presetId: typeof body.presetId === 'string' || body.presetId === null ? body.presetId : undefined,
+        nodes: body.nodes as never,
+        edges: body.edges as never,
+        pins: body.pins as never,
+        softwareModules: Array.isArray(body.softwareModules) ? (body.softwareModules as string[]) : undefined,
+        customCode: typeof body.customCode === 'string' || body.customCode === null ? body.customCode : undefined,
+        isActive: typeof body.isActive === 'boolean' ? body.isActive : undefined,
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.json({ project: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to update project: ${msg}` });
+    }
+  });
+
+  app.post('/api/projects/:id/activate', (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      if (!isValidProjectId(id)) {
+        res.status(400).json({ error: 'Invalid project ID format.' });
+        return;
+      }
+      const project = activateProject(id);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.json({ project });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to activate project: ${msg}` });
+    }
+  });
+
+  app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      if (!isValidProjectId(id)) {
+        res.status(400).json({ error: 'Invalid project ID format.' });
+        return;
+      }
+      const body = (req.body ?? {}) as { name?: unknown };
+      const customName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
+      const project = duplicateProject(id, customName);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.status(201).json({ project });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to duplicate project: ${msg}` });
+    }
+  });
+
+  app.delete('/api/projects/:id', (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      if (!isValidProjectId(id)) {
+        res.status(400).json({ error: 'Invalid project ID format.' });
+        return;
+      }
+      const result = deleteProject(id);
+      if (!result.deleted) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.json({ ok: true, nextActiveProject: result.nextActiveProject });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to delete project: ${msg}` });
+    }
+  });
 
   app.get('/api/ai/health', (_req: Request, res: Response) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
     const configured = Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+    const dbStats = getDatabaseStats();
     res.json({
       ok: true,
       configured,
       model: AI_MODEL,
+      database: dbStats.engine,
+      projectCount: dbStats.projectCount,
       blockCount: NODE_LIBRARY_CATALOG.length,
       targetHardware: 'WeAct Studio STM32H743VIT6 (OpenMV v4.4.1)',
     });

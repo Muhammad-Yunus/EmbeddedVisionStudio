@@ -25,6 +25,7 @@ import {
   Sparkles,
   Layers,
   ChevronDown,
+  FolderOpen,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
 
@@ -59,6 +60,10 @@ interface StudioHeaderProps {
   showAiPanel: boolean;
   onToggleAiPanel: () => void;
   onOpenPresets: () => void;
+  activeProjectName: string;
+  projectCount: number;
+  isSavingProject: boolean;
+  onOpenProjects: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = ({
@@ -90,6 +95,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   showAiPanel,
   onToggleAiPanel,
   onOpenPresets,
+  activeProjectName,
+  projectCount,
+  isSavingProject,
+  onOpenProjects,
 }) => {
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | 'deploy' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -205,10 +214,21 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onOpenPresets();
+                    onOpenProjects();
                     setOpenMenu(null);
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-semibold text-[#1F2328]"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>Manage Projects ({projectCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenPresets();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-medium text-[#1F2328]"
                 >
                   <Layers className="w-3.5 h-3.5 text-[#C99616]" />
                   <span>Load Preset Project (20)</span>
@@ -223,7 +243,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] flex items-center gap-2"
                 >
                   <Save className="w-3.5 h-3.5 text-[#5F6672]" />
-                  <span>Save Project Locally</span>
+                  <span>Save Project to Server DB</span>
                 </button>
                 <button
                   type="button"
@@ -520,11 +540,20 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </button>
         </div>
 
-        {/* Right: Script label, Save, Run/Stop, Framebuffer Checkbox, Connect */}
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="text-[13px] font-medium text-[#1F2328] whitespace-nowrap">
-            {scriptName}
-          </span>
+        {/* Right: Active Project, Presets, Save, Deploy, Run/Stop, Framebuffer Checkbox, Connect */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenProjects}
+            title={`Open Project List (SQLite DB) · Active: ${activeProjectName} (${scriptName})`}
+            className="h-[32px] px-2.5 max-w-[180px] rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-[#9A6F00] shrink-0" />
+            <span className="truncate">{activeProjectName}</span>
+            <span className="px-1 py-0.2 rounded bg-[#F3CC38]/60 text-[10px] font-bold text-[#3F3717] shrink-0">
+              {projectCount}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -538,11 +567,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
           <button
             type="button"
+            disabled={isSavingProject}
             onClick={onSaveProject}
-            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            title="Save active project to server SQLite database"
+            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white disabled:opacity-60 border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5 text-[#3B3522]" />
-            <span>Save</span>
+            <span>{isSavingProject ? 'Saving...' : 'Save'}</span>
           </button>
 
           <button

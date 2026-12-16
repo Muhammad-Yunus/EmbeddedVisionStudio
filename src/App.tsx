@@ -14,6 +14,18 @@ import { CodeEditorPanel } from './components/CodeEditorPanel';
 import { MlTrainingStudio } from './components/MlTrainingStudio';
 import { AiAssistantPanel } from './components/AiAssistantPanel';
 import { PresetGalleryModal } from './components/PresetGalleryModal';
+import { ProjectListModal } from './components/ProjectListModal';
+import {
+  activateProjectOnServer,
+  createProjectOnServer,
+  deleteProjectOnServer,
+  duplicateProjectOnServer,
+  fetchActiveProject,
+  fetchProjectsList,
+  ProjectSummary,
+  StoredProject,
+  updateProjectOnServer,
+} from './api/projectsApi';
 import {
   AiStudioAction,
   buildStudioLiveContext,
@@ -56,8 +68,6 @@ import {
   Stm32PinConfig,
 } from './types/studio';
 
-const STORAGE_KEY_PROJECT = 'weact_openmv_studio_project_v2';
-
 function getTimestamp(): string {
   const now = new Date();
   return now.toTimeString().slice(0, 8);
@@ -86,64 +96,21 @@ export default function App() {
   const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
-  // === STM32H743 Pinout & Software Module State ===
-  const [pins, setPins] = useState<Stm32PinConfig[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.pins) && parsed.pins.length > 0) {
-          const defaultById = new Map(INITIAL_STM32H743_PINS.map((p) => [p.id, p]));
-          return (parsed.pins as Stm32PinConfig[]).map((sp) => {
-            const def = defaultById.get(sp.id);
-            if (!def) return sp;
-            let fn = sp.activeFunction;
-            if (sp.id === 'PD15' && fn === 'PWM_CH4') fn = 'TIM4_CH4';
-            if (sp.id === 'PB13' && fn === 'PWM_CH1') fn = 'TIM1_CH1N';
-            return {
-              ...def,
-              activeFunction: fn,
-              category: sp.category,
-              peripheralGroup: sp.peripheralGroup ?? def.peripheralGroup,
-              calloutVisible: sp.calloutVisible ?? def.calloutVisible,
-            };
-          });
-        }
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-    return INITIAL_STM32H743_PINS;
-  });
+  // === Server-Side SQLite Project State (zero localStorage / IndexedDB) ===
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeProjectName, setActiveProjectName] = useState<string>('Smart Edge TFLite Inspector');
+  const [showProjectsModal, setShowProjectsModal] = useState<boolean>(false);
+  const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
+  const [isProjectBusy, setIsProjectBusy] = useState<boolean>(false);
 
+  // === STM32H743 Pinout & Software Module State ===
+  const [pins, setPins] = useState<Stm32PinConfig[]>(INITIAL_STM32H743_PINS);
   const [softwareModules, setSoftwareModules] = useState<string[]>(['sensor', 'image', 'time', 'pyb']);
 
   // === Visual Flow Graph State ===
-  const [nodes, setNodes] = useState<FlowNode[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) return parsed.nodes;
-      }
-    } catch {
-      // ignore
-    }
-    return INITIAL_FLOW_NODES;
-  });
-
-  const [edges, setEdges] = useState<FlowEdge[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_PROJECT);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.edges)) return parsed.edges;
-      }
-    } catch {
-      // ignore
-    }
-    return INITIAL_FLOW_EDGES;
-  });
+  const [nodes, setNodes] = useState<FlowNode[]>(INITIAL_FLOW_NODES);
+  const [edges, setEdges] = useState<FlowEdge[]>(INITIAL_FLOW_EDGES);
 
   const [customCode, setCustomCode] = useState<string | null>(null);
 
@@ -458,16 +425,28 @@ export default function App() {
     appendLog('system', 'Hardware USB connection closed.', 'info');
   }, [appendLog, stopRecording]);
 
-  // === Connect: OpenMV USB VCP Binary Debug Protocol ===
+  // === Connect: OpenMV USB VCP Binary Debug Protocol (Magic Baud 921600 / 12000000) ===
   const handleConnectOpenMV = useCallback(async () => {
     try {
-      await handleDisconnect();
-      appendLog('system', `Requesting USB VCP Serial port (${baudRate} baud)...`, 'info');
+      if (connectionMode !== 'disconnected' || serialDriverRef.current.isConnected()) {
+        await handleDisconnect();
+      }
+      const targetDbgBaud = OpenMVSerialDriver.OPENMV_DBG_BAUD_SLOW;
+      appendLog(
+        'system',
+        `Requesting OpenMV USB VCP port (${targetDbgBaud} baud USBDBG magic handshake)...`,
+        'info'
+      );
       const driver = serialDriverRef.current;
-      const { usbVid, usbPid } = await driver.connect(baudRate, 'openmv-vcp', undefined, () => {
-        setConnectionMode('disconnected');
-        appendLog('system', 'USB VCP device disconnected.', 'error');
-      });
+      const { usbVid, usbPid, negotiatedBaud } = await driver.connect(
+        targetDbgBaud,
+        'openmv-vcp',
+        undefined,
+        () => {
+          setConnectionMode('disconnected');
+          appendLog('system', 'USB VCP device disconnected.', 'error');
+        }
+      );
 
       const vidHex = usbVid ? `0x${usbVid.toString(16).toUpperCase().padStart(4, '0')}` : 'USB';
       const pidHex = usbPid ? `0x${usbPid.toString(16).toUpperCase().padStart(4, '0')}` : 'VCP';
@@ -509,7 +488,7 @@ export default function App() {
       if (probeWarnings.length > 0) {
         appendLog(
           'system',
-          `USBDBG probe notice (${probeWarnings.join(' | ')}). If all probes failed, ensure board runs OpenMV VCP firmware or switch to MicroPython REPL mode.`,
+          `USBDBG probe notice @ ${negotiatedBaud} baud (${probeWarnings.join(' | ')}). Close OpenMV IDE if open on the same COM port, or unplug/replug USB.`,
           'error'
         );
       }
@@ -526,7 +505,7 @@ export default function App() {
       setConnectionMode('openmv-vcp');
       appendLog(
         'serial',
-        `USB VCP connected (${portLabel}) · ${arch} · FW ${fw} · Sensor: ${sensorName} · Script: ${
+        `USB VCP connected (${portLabel} @ ${negotiatedBaud} baud) · ${arch} · FW ${fw} · Sensor: ${sensorName} · Script: ${
           isRunning ? 'RUNNING' : 'IDLE'
         }`,
         'rx'
@@ -535,7 +514,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : String(err);
       appendLog('system', `OpenMV USB VCP connection failed: ${msg}`, 'error');
     }
-  }, [baudRate, handleDisconnect, appendLog]);
+  }, [connectionMode, handleDisconnect, appendLog]);
 
   // === Connect: Raw MicroPython REPL Serial ===
   const handleConnectRepl = useCallback(async () => {
@@ -1131,26 +1110,282 @@ export default function App() {
     }
   };
 
-  // === Project Save / Import / Export ===
-  const handleSaveProject = () => {
+  // === Server SQLite Project Hydration & CRUD ===
+  const applyStoredProject = useCallback((project: StoredProject) => {
+    setActiveProjectId(project.id);
+    setActiveProjectName(project.name);
+    setActivePresetId(project.presetId);
+    setPins(project.pins.length > 0 ? project.pins : INITIAL_STM32H743_PINS);
+    setNodes(project.nodes);
+    setEdges(project.edges);
+    setSoftwareModules(
+      project.softwareModules.length > 0 ? project.softwareModules : ['sensor', 'image', 'time', 'pyb']
+    );
+    setCustomCode(project.customCode);
+    setSelectedNodeId(null);
+    setFitRequestVersion((v) => v + 1);
+  }, []);
+
+  const refreshProjectsList = useCallback(async () => {
+    const data = await fetchProjectsList();
+    setProjects(data.projects);
+    return data;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const bootstrapFromServer = async () => {
+      try {
+        const [listData, activeProject] = await Promise.all([
+          fetchProjectsList(),
+          fetchActiveProject(),
+        ]);
+        if (cancelled) return;
+        setProjects(listData.projects);
+        applyStoredProject(activeProject);
+        appendLog(
+          'system',
+          `Loaded project "${activeProject.name}" (${activeProject.nodes.length} nodes, ${activeProject.edges.length} links) from server SQLite database.`,
+          'info'
+        );
+      } catch (err) {
+        if (cancelled) return;
+        appendLog(
+          'system',
+          `Unable to load projects from server SQLite DB: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    };
+    void bootstrapFromServer();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyStoredProject, appendLog]);
+
+  const handleSaveProject = useCallback(async () => {
+    setIsSavingProject(true);
     try {
-      localStorage.setItem(
-        STORAGE_KEY_PROJECT,
-        JSON.stringify({ pins, nodes, edges, softwareModules, savedAt: new Date().toISOString() })
+      let saved: StoredProject;
+      if (activeProjectId) {
+        saved = await updateProjectOnServer(activeProjectId, {
+          name: activeProjectName,
+          presetId: activePresetId,
+          pins,
+          nodes,
+          edges,
+          softwareModules,
+          customCode,
+          isActive: true,
+        });
+      } else {
+        saved = await createProjectOnServer({
+          name: activeProjectName || 'Untitled STM32H7 Project',
+          presetId: activePresetId,
+          pins,
+          nodes,
+          edges,
+          softwareModules,
+          customCode,
+          activate: true,
+        });
+        setActiveProjectId(saved.id);
+      }
+      await refreshProjectsList();
+      appendLog(
+        'system',
+        `Saved project "${saved.name}" (${saved.nodes.length} nodes, ${saved.edges.length} links) to server SQLite database.`,
+        'info'
       );
-      appendLog('system', `Saved flow graph (${nodes.length} nodes, ${edges.length} links) & STM32H743 pinout locally.`, 'info');
-    } catch {
-      appendLog('system', 'Failed to persist project to localStorage.', 'error');
+    } catch (err) {
+      appendLog(
+        'system',
+        `Failed to save project to server SQLite DB: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setIsSavingProject(false);
     }
-  };
+  }, [
+    activeProjectId,
+    activeProjectName,
+    activePresetId,
+    pins,
+    nodes,
+    edges,
+    softwareModules,
+    customCode,
+    refreshProjectsList,
+    appendLog,
+  ]);
+
+  const handleOpenProject = useCallback(
+    async (id: string) => {
+      setIsProjectBusy(true);
+      try {
+        const project = await activateProjectOnServer(id);
+        applyStoredProject(project);
+        await refreshProjectsList();
+        setShowProjectsModal(false);
+        appendLog(
+          'system',
+          `Opened project "${project.name}" (${project.nodes.length} nodes, ${project.edges.length} links) from SQLite DB.`,
+          'info'
+        );
+      } catch (err) {
+        appendLog(
+          'system',
+          `Failed to open project: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        setIsProjectBusy(false);
+      }
+    },
+    [applyStoredProject, refreshProjectsList, appendLog]
+  );
+
+  const handleCreateProject = useCallback(
+    async (name: string, description: string, mode: 'blank' | 'from-current') => {
+      setIsProjectBusy(true);
+      try {
+        const created = await createProjectOnServer(
+          mode === 'from-current'
+            ? {
+                name,
+                description,
+                presetId: activePresetId,
+                pins,
+                nodes,
+                edges,
+                softwareModules,
+                customCode,
+                activate: true,
+              }
+            : {
+                name,
+                description,
+                presetId: null,
+                pins: INITIAL_STM32H743_PINS,
+                nodes: [],
+                edges: [],
+                softwareModules: ['sensor', 'image', 'time', 'pyb'],
+                customCode: null,
+                activate: true,
+              }
+        );
+        applyStoredProject(created);
+        await refreshProjectsList();
+        setShowProjectsModal(false);
+        appendLog('system', `Created project "${created.name}" in server SQLite database.`, 'info');
+      } catch (err) {
+        appendLog(
+          'system',
+          `Failed to create project: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        setIsProjectBusy(false);
+      }
+    },
+    [
+      activePresetId,
+      pins,
+      nodes,
+      edges,
+      softwareModules,
+      customCode,
+      applyStoredProject,
+      refreshProjectsList,
+      appendLog,
+    ]
+  );
+
+  const handleRenameProject = useCallback(
+    async (id: string, name: string, description: string) => {
+      setIsProjectBusy(true);
+      try {
+        const updated = await updateProjectOnServer(id, { name, description });
+        if (id === activeProjectId) {
+          setActiveProjectName(updated.name);
+        }
+        await refreshProjectsList();
+        appendLog('system', `Updated project details for "${updated.name}" in SQLite DB.`, 'info');
+      } catch (err) {
+        appendLog(
+          'system',
+          `Failed to rename project: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        setIsProjectBusy(false);
+      }
+    },
+    [activeProjectId, refreshProjectsList, appendLog]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (id: string) => {
+      setIsProjectBusy(true);
+      try {
+        const copy = await duplicateProjectOnServer(id);
+        applyStoredProject(copy);
+        await refreshProjectsList();
+        appendLog('system', `Duplicated project as "${copy.name}" in SQLite DB.`, 'info');
+      } catch (err) {
+        appendLog(
+          'system',
+          `Failed to duplicate project: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        setIsProjectBusy(false);
+      }
+    },
+    [applyStoredProject, refreshProjectsList, appendLog]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (id: string) => {
+      setIsProjectBusy(true);
+      try {
+        const res = await deleteProjectOnServer(id);
+        if (res.nextActiveProject && (id === activeProjectId || !activeProjectId)) {
+          applyStoredProject(res.nextActiveProject);
+        }
+        await refreshProjectsList();
+        appendLog('system', 'Deleted project from server SQLite database.', 'info');
+      } catch (err) {
+        appendLog(
+          'system',
+          `Failed to delete project: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        setIsProjectBusy(false);
+      }
+    },
+    [activeProjectId, applyStoredProject, refreshProjectsList, appendLog]
+  );
 
   const handleExportJson = () => {
-    const payload = JSON.stringify({ board: 'WeAct_STM32H743VIT6', pins, nodes, edges, softwareModules }, null, 2);
+    const payload = JSON.stringify(
+      {
+        name: activeProjectName,
+        board: 'WeAct_STM32H743VIT6',
+        pins,
+        nodes,
+        edges,
+        softwareModules,
+      },
+      null,
+      2
+    );
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'stm32h743_openmv_flow.omvflow.json';
+    a.download = `${activeProjectName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'stm32h743_openmv_flow'}.omvflow.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1159,11 +1394,34 @@ export default function App() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      if (Array.isArray(parsed.nodes)) setNodes(parsed.nodes);
-      if (Array.isArray(parsed.edges)) setEdges(parsed.edges);
-      if (Array.isArray(parsed.pins)) setPins(parsed.pins);
-      setCustomCode(null);
-      appendLog('system', `Imported flow project from ${file.name}.`, 'info');
+      const nextNodes = Array.isArray(parsed.nodes) ? parsed.nodes : nodes;
+      const nextEdges = Array.isArray(parsed.edges) ? parsed.edges : edges;
+      const nextPins = Array.isArray(parsed.pins) ? parsed.pins : pins;
+      const nextMods = Array.isArray(parsed.softwareModules)
+        ? parsed.softwareModules
+        : softwareModules;
+      const importedName =
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim()
+          : file.name.replace(/\.(omvflow\.)?json$/i, '') || 'Imported Flow Project';
+
+      const created = await createProjectOnServer({
+        name: importedName,
+        description: `Imported from ${file.name}`,
+        nodes: nextNodes,
+        edges: nextEdges,
+        pins: nextPins,
+        softwareModules: nextMods,
+        customCode: null,
+        activate: true,
+      });
+      applyStoredProject(created);
+      await refreshProjectsList();
+      appendLog(
+        'system',
+        `Imported "${created.name}" from ${file.name} and saved to server SQLite DB.`,
+        'info'
+      );
     } catch (err) {
       appendLog('system', `Invalid flow JSON file: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
@@ -1895,6 +2153,10 @@ export default function App() {
         showAiPanel={showAiPanel}
         onToggleAiPanel={handleToggleAiPanel}
         onOpenPresets={() => setShowPresetsModal(true)}
+        activeProjectName={activeProjectName}
+        projectCount={projects.length}
+        isSavingProject={isSavingProject}
+        onOpenProjects={() => setShowProjectsModal(true)}
       />
 
       {/* Main 3-Column IDE Workspace matching exact mockup geometry */}
@@ -2077,6 +2339,20 @@ export default function App() {
         activePresetId={activePresetId}
         onSelectPreset={handleLoadPreset}
         onClose={() => setShowPresetsModal(false)}
+      />
+
+      {/* SERVER-SIDE SQLITE PROJECT LIST MODAL */}
+      <ProjectListModal
+        isOpen={showProjectsModal}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        isBusy={isProjectBusy}
+        onClose={() => setShowProjectsModal(false)}
+        onOpenProject={handleOpenProject}
+        onCreateProject={handleCreateProject}
+        onRenameProject={handleRenameProject}
+        onDuplicateProject={handleDuplicateProject}
+        onDeleteProject={handleDeleteProject}
       />
     </div>
   );

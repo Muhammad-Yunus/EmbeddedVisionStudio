@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 public/assets/aistudio/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+

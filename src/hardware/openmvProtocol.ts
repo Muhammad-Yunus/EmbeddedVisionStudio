@@ -135,12 +135,98 @@ export class OpenMVSerialDriver {
     return typeof navigator !== 'undefined' && 'serial' in navigator && !!navigator.serial;
   }
 
+  // OpenMV 4.x STM32 firmware (usbd_cdc_interface.c) ONLY activates binary USBDBG mode
+  // when host opens CDC VCP with IDE_BAUDRATE_SLOW (921600) or IDE_BAUDRATE_FAST (12000000).
+  // Opening at 115200 leaves OpenMV in plain text MicroPython REPL mode where 0x30 binary commands are ignored.
+  public static readonly OPENMV_DBG_BAUD_SLOW = 921600;
+  public static readonly OPENMV_DBG_BAUD_FAST = 12000000;
+  private activeBaudRate = 921600;
+
+  public getActiveBaudRate(): number {
+    return this.activeBaudRate;
+  }
+
+  private async openPortInternal(
+    port: SerialPort,
+    baudRate: number,
+    mode: 'openmv-vcp' | 'micropython-repl',
+    onReplData?: (text: string) => void,
+    onDisconnect?: () => void
+  ): Promise<void> {
+    await port.open({
+      baudRate,
+      dataBits: 8,
+      stopBits: 1,
+      parity: 'none',
+      flowControl: 'none',
+      bufferSize: 524288, // 512KB USB bulk ring buffer for high-FPS buffered image streaming
+    });
+
+    try {
+      // Assert DTR=true (required by STM32 USBD_CDC to mark host connected) and keep RTS=false
+      await port.setSignals({ dataTerminalReady: true, requestToSend: false });
+    } catch {
+      // Ignore if host OS serial driver does not support explicit modem control lines
+    }
+
+    // Allow STM32H743 CDC_SET_LINE_CODING ISR time to latch dbg_mode_enabled = true
+    await new Promise((r) => setTimeout(r, 140));
+
+    this.port = port;
+    this.activeBaudRate = baudRate;
+    if (!port.readable || !port.writable) {
+      await this.disconnect();
+      throw new Error('Serial port opened without readable/writable streams.');
+    }
+
+    this.reader = port.readable.getReader();
+    this.writer = port.writable.getWriter();
+
+    if (mode === 'micropython-repl') {
+      if (onReplData) this.replLineListeners.add(onReplData);
+      this.startReplReader(onDisconnect);
+    } else {
+      // Start single exclusive VCP byte pump so read timeouts never leak reader.read() calls
+      this.startVcpReader(onDisconnect);
+    }
+  }
+
+  private async closeStreamsKeepPort(): Promise<void> {
+    this.isClosing = true;
+    this.failAllRxWaiters(new Error('Reconfiguring USB VCP baud rate.'));
+    try {
+      if (this.reader) {
+        await this.reader.cancel().catch(() => {});
+        this.reader.releaseLock();
+      }
+    } catch {
+      // ignore
+    }
+    this.reader = null;
+    try {
+      if (this.writer) {
+        this.writer.releaseLock();
+      }
+    } catch {
+      // ignore
+    }
+    this.writer = null;
+    try {
+      if (this.port) {
+        await this.port.close();
+      }
+    } catch {
+      // ignore
+    }
+    this.rxBuffer = new Uint8Array(0);
+  }
+
   public async connect(
     baudRate: number,
     mode: 'openmv-vcp' | 'micropython-repl',
     onReplData?: (text: string) => void,
     onDisconnect?: () => void
-  ): Promise<{ usbVid?: number; usbPid?: number }> {
+  ): Promise<{ usbVid?: number; usbPid?: number; negotiatedBaud: number }> {
     if (!OpenMVSerialDriver.isSupported()) {
       throw new Error(
         'Web Serial API is unavailable in this browser. Use Chromium, Chrome, or Edge over HTTPS/localhost.'
@@ -156,48 +242,87 @@ export class OpenMVSerialDriver {
 
     // Request user-selected USB Serial device (OpenMV STM32H743 VCP / WeAct STM32H7XX / ST-Link VCP)
     const port = await navigator.serial!.requestPort();
-    await port.open({
-      baudRate,
-      dataBits: 8,
-      stopBits: 1,
-      parity: 'none',
-      bufferSize: 524288, // 512KB USB bulk ring buffer for high-FPS buffered image streaming
-    });
 
-    try {
-      await port.setSignals({ dataTerminalReady: true, requestToSend: true });
-    } catch {
-      // Ignore if host OS serial driver does not support explicit modem control lines
-    }
-
-    // Brief settle delay after opening USB CDC interface on STM32H743
-    await new Promise((r) => setTimeout(r, 60));
-
-    this.port = port;
-    if (!port.readable || !port.writable) {
-      await this.disconnect();
-      throw new Error('Serial port opened without readable/writable streams.');
-    }
-
-    this.reader = port.readable.getReader();
-    this.writer = port.writable.getWriter();
+    // Enforce OpenMV magic USBDBG trigger baud rate (921600 or 12000000) in openmv-vcp mode
+    const effectiveBaud =
+      mode === 'openmv-vcp'
+        ? baudRate === OpenMVSerialDriver.OPENMV_DBG_BAUD_FAST
+          ? OpenMVSerialDriver.OPENMV_DBG_BAUD_FAST
+          : OpenMVSerialDriver.OPENMV_DBG_BAUD_SLOW
+        : baudRate;
 
     port.addEventListener('disconnect', () => {
       this.disconnect().finally(() => onDisconnect?.());
     });
 
-    if (mode === 'micropython-repl') {
-      if (onReplData) this.replLineListeners.add(onReplData);
-      this.startReplReader(onDisconnect);
-    } else {
-      // Start single exclusive VCP byte pump so read timeouts never leak reader.read() calls
-      this.startVcpReader(onDisconnect);
+    await this.openPortInternal(port, effectiveBaud, mode, onReplData, onDisconnect);
+
+    // In OpenMV VCP mode, verify USBDBG responds; if 921600 gets 0 bytes, automatically try 12000000 on same port
+    if (mode === 'openmv-vcp') {
+      let responded = false;
+      try {
+        await this.getFirmwareVersion();
+        responded = true;
+      } catch {
+        // Retry once after brief settle in case STM32 CDC flushed stale REPL bytes
+        await new Promise((r) => setTimeout(r, 120));
+        this.flushRxBuffer();
+        try {
+          await this.getFirmwareVersion();
+          responded = true;
+        } catch {
+          responded = false;
+        }
+      }
+
+      if (!responded && effectiveBaud !== OpenMVSerialDriver.OPENMV_DBG_BAUD_FAST) {
+        try {
+          await this.closeStreamsKeepPort();
+          await new Promise((r) => setTimeout(r, 100));
+          this.isClosing = false;
+          await this.openPortInternal(
+            port,
+            OpenMVSerialDriver.OPENMV_DBG_BAUD_FAST,
+            mode,
+            onReplData,
+            onDisconnect
+          );
+          try {
+            await this.getFirmwareVersion();
+          } catch {
+            // If 12M failed too, revert cleanly to 921600 (standard OpenMV IDE slow baud)
+            await this.closeStreamsKeepPort();
+            await new Promise((r) => setTimeout(r, 100));
+            this.isClosing = false;
+            await this.openPortInternal(
+              port,
+              OpenMVSerialDriver.OPENMV_DBG_BAUD_SLOW,
+              mode,
+              onReplData,
+              onDisconnect
+            );
+          }
+        } catch {
+          // Host OS rejected 12000000 baud (common on some Windows/macOS drivers); reopen 921600
+          await this.closeStreamsKeepPort();
+          await new Promise((r) => setTimeout(r, 100));
+          this.isClosing = false;
+          await this.openPortInternal(
+            port,
+            OpenMVSerialDriver.OPENMV_DBG_BAUD_SLOW,
+            mode,
+            onReplData,
+            onDisconnect
+          );
+        }
+      }
     }
 
     const info = port.getInfo();
     return {
       usbVid: info.usbVendorId,
       usbPid: info.usbProductId,
+      negotiatedBaud: this.activeBaudRate,
     };
   }
 
@@ -379,14 +504,14 @@ export class OpenMVSerialDriver {
     return new Uint8Array(buf);
   }
 
-  private buildPacket(cmd: number, payload?: Uint8Array): Uint8Array {
-    const len = payload ? payload.length : 0;
-    const out = new Uint8Array(6 + len);
-    out.set(this.buildHeader(cmd, len), 0);
-    if (payload && len > 0) {
-      out.set(payload, 6);
+  // OpenMV STM32 usbd_cdc_interface.c inspects USB OUT transfers for an exact 6-byte 0x30 header
+  // before entering the data-out phase. Always send the 6-byte header and payload as two separate writes.
+  private async writeCommandWithPayload(cmd: number, payload: Uint8Array): Promise<void> {
+    await this.writeRaw(this.buildHeader(cmd, payload.length));
+    if (payload.length > 0) {
+      await new Promise((r) => setTimeout(r, 4));
+      await this.writeRaw(payload);
     }
-    return out;
   }
 
   private async pollTxBufferUnlocked(): Promise<string> {
@@ -426,6 +551,7 @@ export class OpenMVSerialDriver {
     await this.drainTxBufferUnlocked(3);
 
     await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, encoded.length));
+    await new Promise((r) => setTimeout(r, 4));
     // Write in safe 4KB slices for reliable USB CDC bulk delivery on STM32H7
     for (let offset = 0; offset < encoded.length; offset += 4096) {
       await this.writeRaw(encoded.subarray(offset, Math.min(encoded.length, offset + 4096)));
@@ -627,11 +753,12 @@ export class OpenMVSerialDriver {
           if (options.enableFb !== false) {
             const fbVal = new Uint8Array(4);
             new DataView(fbVal.buffer).setUint32(0, 1, true);
-            await this.writeRaw(this.buildPacket(USBDBG.FB_ENABLE, fbVal));
+            await this.writeCommandWithPayload(USBDBG.FB_ENABLE, fbVal);
             await new Promise((r) => setTimeout(r, 30));
           }
 
           await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
+          await new Promise((r) => setTimeout(r, 4));
           for (let offset = 0; offset < bytes.length; offset += 4096) {
             await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
           }
@@ -870,7 +997,7 @@ export class OpenMVSerialDriver {
     await this.enqueue(async () => {
       const payload = new Uint8Array(4);
       new DataView(payload.buffer).setUint32(0, enable ? 1 : 0, true);
-      await this.writeRaw(this.buildPacket(USBDBG.FB_ENABLE, payload));
+      await this.writeCommandWithPayload(USBDBG.FB_ENABLE, payload);
     });
   }
 
@@ -879,6 +1006,7 @@ export class OpenMVSerialDriver {
     const bytes = encoder.encode(script);
     await this.enqueue(async () => {
       await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
+      await new Promise((r) => setTimeout(r, 4));
       for (let offset = 0; offset < bytes.length; offset += 4096) {
         await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
       }
@@ -906,7 +1034,7 @@ export class OpenMVSerialDriver {
       const view = new DataView(payload.buffer);
       view.setInt32(0, attrId, true);
       view.setInt32(4, value, true);
-      await this.writeRaw(this.buildPacket(USBDBG.ATTR_WRITE, payload));
+      await this.writeCommandWithPayload(USBDBG.ATTR_WRITE, payload);
     });
   }
 
