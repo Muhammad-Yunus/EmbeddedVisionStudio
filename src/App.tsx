@@ -40,6 +40,10 @@ import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
 import { resolveSyncedNodeUpdates } from './data/blockParamSchemas';
 import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NODE_LIBRARY_CATALOG, NodeTemplate } from './data/nodeCatalog';
 import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
+import {
+  MappedBlockParamEdit,
+  validateManualCodeAgainstGraph,
+} from './compiler/codeToBlockValidator';
 import { ATTR_IDS, DecodedOpenMVFrame, OpenMVSerialDriver } from './hardware/openmvProtocol';
 import {
   deployBinaryFileHardware,
@@ -237,6 +241,24 @@ export default function App() {
   );
 
   const activeCode = customCode ?? compilation.code;
+
+  const codeValidation = useMemo(
+    () =>
+      validateManualCodeAgainstGraph(
+        compilation.code,
+        customCode,
+        nodes,
+        compilation.nodeLineRanges
+      ),
+    [compilation.code, customCode, nodes, compilation.nodeLineRanges]
+  );
+
+  const allProblems = useMemo(
+    () => [...compilation.problems, ...codeValidation.problems],
+    [compilation.problems, codeValidation.problems]
+  );
+
+  const isWorkspaceValid = compilation.isValid && !codeValidation.hasUnmappedErrors;
 
   const activeResources = useMemo(() => {
     const s = new Set<string>();
@@ -768,6 +790,14 @@ export default function App() {
 
   // === Run / Stop / Flash / Reset Hardware Actions ===
   const handleRunScript = async () => {
+    if (codeValidation.hasUnmappedErrors) {
+      appendLog(
+        'system',
+        `Run diblokir: custom code tidak disupport karena tidak ada implementasi block-nya (baris ${codeValidation.errorLineNumbers.join(', ')}). Klik "Resync 1:1" di Code Editor.`,
+        'error'
+      );
+      return;
+    }
     const driver = serialDriverRef.current;
     if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
       try {
@@ -894,6 +924,14 @@ export default function App() {
   };
 
   const handleDeployMainPy = async (rebootAfterDeploy: boolean) => {
+    if (codeValidation.hasUnmappedErrors) {
+      appendLog(
+        'system',
+        `Deploy diblokir: custom code tidak disupport karena tidak ada implementasi block-nya (baris ${codeValidation.errorLineNumbers.join(', ')}). Klik "Resync 1:1" di Code Editor.`,
+        'error'
+      );
+      return;
+    }
     const driver = serialDriverRef.current;
     if (
       (connectionMode !== 'openmv-vcp' && connectionMode !== 'micropython-repl') ||
@@ -1536,6 +1574,34 @@ export default function App() {
     );
   };
 
+  const handleApplyMappedCodeEdits = (edits: MappedBlockParamEdit[]) => {
+    if (edits.length === 0) return;
+    setNodes((prev) =>
+      prev.map((n) => {
+        const nodeEdits = edits.filter((e) => e.nodeId === n.id);
+        if (nodeEdits.length === 0) return n;
+        let nextParams = { ...n.params };
+        let nextBoundPins = n.boundPins;
+        for (const edit of nodeEdits) {
+          const synced = resolveSyncedNodeUpdates(n.type, edit.key, edit.nextValue);
+          nextParams = {
+            ...nextParams,
+            ...(synced.extraParams ?? {}),
+            [edit.key]: edit.nextValue,
+          };
+          if (synced.boundPins) nextBoundPins = synced.boundPins;
+        }
+        return { ...n, params: nextParams, boundPins: nextBoundPins };
+      })
+    );
+    setCustomCode(null);
+    appendLog(
+      'system',
+      `1:1 Code sync applied to Flow Graph (${edits.map((e) => `${e.nodeTitle}.${e.key}=${String(e.nextValue)}`).join(', ')}).`,
+      'info'
+    );
+  };
+
   const handleToggleSinglePreview = (nodeId: string) => {
     setNodes((prev) =>
       prev.map((n) =>
@@ -1806,10 +1872,10 @@ export default function App() {
         deviceInfo,
         baudRate,
         frameStats,
-        isGraphValid: compilation.isValid,
+        isGraphValid: isWorkspaceValid,
         nodes,
         edges,
-        problems: compilation.problems,
+        problems: allProblems,
         generatedCode: activeCode,
         pins,
         pinLiveValues,
@@ -1822,8 +1888,8 @@ export default function App() {
       deviceInfo,
       baudRate,
       frameStats,
-      compilation.isValid,
-      compilation.problems,
+      isWorkspaceValid,
+      allProblems,
       nodes,
       edges,
       activeCode,
@@ -2244,8 +2310,8 @@ export default function App() {
               <FlowCanvas
                 nodes={nodes}
                 edges={edges}
-                problems={compilation.problems}
-                isValid={compilation.isValid}
+                problems={allProblems}
+                isValid={isWorkspaceValid}
                 showNodePreviews={showNodePreviews}
                 onToggleNodePreviews={() => setShowNodePreviews((v) => !v)}
                 onSaveGraph={handleSaveProject}
@@ -2270,13 +2336,15 @@ export default function App() {
               <CodeEditorPanel
                 code={activeCode}
                 isCustomCode={customCode !== null}
-                onChangeCode={(next) => setCustomCode(next)}
+                onChangeCode={(next) => setCustomCode(next === compilation.code ? null : next)}
                 onResetToCompiled={() => setCustomCode(null)}
+                onApplyMappedCodeEdits={handleApplyMappedCodeEdits}
                 onDeployMainPy={handleDeployMainPy}
                 isDeploying={isDeploying}
                 connectionMode={connectionMode}
                 selectedNodeId={selectedNodeId}
                 nodeLineRanges={compilation.nodeLineRanges}
+                codeValidation={codeValidation}
               />
             )}
 
@@ -2296,7 +2364,7 @@ export default function App() {
           {/* BOTTOM CONSOLE: System Log | Serial Monitor | Problems */}
           <ConsolePanel
             logs={logs}
-            problems={compilation.problems}
+            problems={allProblems}
             baudRate={baudRate}
             onChangeBaudRate={setBaudRate}
             onClearLogs={() => setLogs([])}
@@ -2317,7 +2385,7 @@ export default function App() {
             edges={edges}
             pins={pins}
             pinLiveValues={pinLiveValues}
-            problems={compilation.problems}
+            problems={allProblems}
             onUpdateNodeParam={handleUpdateNodeParam}
             onToggleSinglePreview={handleToggleSinglePreview}
             onInspectNodeCode={(nodeId) => {

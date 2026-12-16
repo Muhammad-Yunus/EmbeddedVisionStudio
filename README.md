@@ -8,6 +8,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![SQLite](https://img.shields.io/badge/Persistence-Server_SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)](./server/projectsDb.ts)
 [![TensorFlow.js](https://img.shields.io/badge/TensorFlow.js-Real_Training-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://www.tensorflow.org/js)
 [![OpenMV](https://img.shields.io/badge/OpenMV_Firmware-v4.4.1-F3CC38?style=flat-square&logoColor=111827)](https://openmv.io/)
 [![Presets](https://img.shields.io/badge/Presets-20_Projects_(56%2F56_Blocks)-2B2B2E?style=flat-square)](./src/data/projectPresets.ts)
@@ -18,7 +19,15 @@
 
 <br />
 
-<img src="./docs/screenshot-main.png" alt="Embedded Vision Studio — Visual Flow IDE & Digital Twin" width="100%" />
+<img src="./docs/screenshot-main.png" alt="Embedded Vision Studio — Visual Flow IDE, STM32H743 Digital Twin & 0.96-inch ST7735 Onboard LCD" width="100%" />
+
+<br />
+
+<img src="./docs/screenshot-code-editor.png" alt="Embedded Vision Studio — MicroPython Syntax Highlighting, 1:1 Block Line Mapping & Typed Block Properties" width="100%" />
+
+<br />
+
+<img src="./docs/screenshot-projects.png" alt="Embedded Vision Studio — Server-Side SQLite Studio Projects Manager" width="100%" />
 
 <br />
 
@@ -38,17 +47,20 @@
 
 ## Overview
 
-**Embedded Vision Studio** is a full-stack visual development, Edge-ML training, and AI-assisted embedded vision environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin, a 56-block node-graph flow editor with **20 production preset projects (100% block coverage)**, a deterministic 1:1 MicroPython compiler, an Edge Impulse & Teachable Machine-style **TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio**, a knowledge-graph-backed **AI Pipeline & Hardware Assistant**, a double-buffered USB framebuffer video viewer, and direct STM32H743 peripheral Read/Write & flash deployment over Chrome/Edge Web Serial.
+**Embedded Vision Studio** is a full-stack visual development, Edge-ML training, and AI-assisted embedded vision environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin with an embedded **0.96" ST7735 160×80 SPI4 onboard LCD twin**, a 56-block node-graph flow editor with **20 production preset projects (100% real OpenMV v4.4.1 block coverage)**, a docked **Block Properties** inspector with hardware-filtered dropdown selectors, a syntax-highlighted **1:1 MicroPython compiler & unmapped custom-code validator**, **server-side SQLite project persistence**, an Edge Impulse & Teachable Machine-style **TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio**, a knowledge-graph-backed **AI Pipeline & Hardware Assistant**, a double-buffered USB framebuffer video viewer, and direct STM32H743 peripheral Read/Write & flash deployment over Chrome/Edge Web Serial.
 
 ### Core Capabilities
 
-- **56 OpenMV v4.4.1 Visual Blocks** across 8 categories: `SOURCES`, `AI & DEEP LEARNING` (TFLite Micro, FOMO Object Detection, Image Classification, Face Detection/Recognition, MoveNet Pose Estimation, Semantic Segmentation, Built-in Person Detector), `TRACKING & ANALYTICS` (Multi-Object Centroid Tracker, Line Crossing Counter, Polygon Zone Counter, LAB Color Blob Tracker, Optical Flow, Keypoints, NCC Template Matching, Motion Diff), `IMAGE PROCESSING` (Preprocessing, Binary Threshold, Morphology, Canny Edges, Spatial Filters, Gamma/Color, Warp/Rotation, Crop/Resize, Hough Lines/Circles/Rects, AprilTags, QR/Barcode, Line Regression), `DISPLAY & OSD`, `PERIPHERALS & COMM`, `GPIO & HARDWARE`, and `LOGIC & CONTROL`.
-- **20 Production Project Presets (`56/56` Block Coverage)**: Built-in searchable **Preset Gallery** (`Presets` toolbar button or `File → Load Preset Project (20)`) spanning 6 engineering categories (`AI & Vision`, `Tracking & Analytics`, `Robotics & Control`, `Industrial Inspection`, `Security & Logging`, `Hardware & Peripherals`). Every preset auto-layouts cleanly onto the canvas, applies hardware pin overrides (`PB0` Servo TIM3_CH3, `PA4` DAC1_OUT1) when needed, and compiles with zero errors and zero warnings into verified MicroPython `main.py`.
-- **In-Browser TensorFlow Lite Training Studio (`Train ML`)**: Train real `@tensorflow/tfjs` models for **Image Classification**, **Object Detection (Edge Impulse FOMO)** with interactive bounding-box labeling, and **Pose Estimation (Keypoint Heatmaps)** with interactive skeleton annotation — capturing real samples directly from Webcam, connected OpenMV STM32H743 USB stream, or uploaded images.
-- **STM32H743 ARM CMSIS-NN Hardware Optimization & TFLite v3 Compiler**: Performs real representative-dataset activation calibration, per-channel symmetric **INT8** weight quantization (`arm_convolve_wrapper_s8`, `arm_depthwise_conv_s8_opt`, `arm_convolve_1x1_s8_fast`, `arm_fully_connected_s8`, `arm_softmax_s8` Cortex-M7 SIMD kernels), **FP16** compression, magnitude weight pruning, 32-byte D-Cache AXI SRAM arena profiling, and verified `TFL3` Schema v3 FlatBuffer binary compilation + direct `/sd/` flash deploy & Flow Graph sync.
-- **1:1 Visual-to-MicroPython Compiler**: Topologically sorts the node DAG, validates port connections and pin conflicts, and compiles every node block into executable OpenMV v4.4.1 MicroPython (`main.py`) with line-range highlighting in **Node Graph**, **Split**, and **Code** views.
+- **56 Verified OpenMV v4.4.1 Visual Blocks (Zero Dummy Blocks)** across 8 categories: `SOURCES`, `AI & DEEP LEARNING` (TFLite Micro, FOMO Object Detection, Image Classification, Face Detection/Recognition, MoveNet Pose Estimation, Semantic Segmentation, Built-in Person Detector), `TRACKING & ANALYTICS` (Multi-Object Centroid Tracker, Line Crossing Counter, Polygon Zone Counter, LAB Color Blob Tracker, Optical Flow, Keypoints, NCC Template Matching, Motion Diff), `IMAGE PROCESSING` (Preprocessing, Binary Threshold, Morphology, Canny Edges, Spatial Filters, Gamma/Color, Warp/Rotation, Crop/Resize, Hough Lines/Circles/Rects, AprilTags, QR/Barcode, Line Regression), `DISPLAY & OSD`, `PERIPHERALS & COMM`, `GPIO & HARDWARE`, and `LOGIC & CONTROL`. Every block compiles to executable OpenMV v4.4.1 MicroPython with `tf.load_builtin_model` tuple handling, automatic grayscale conversion for Haar/LBP/Keypoints/Template Matching, RGB565 6-tuple vs Grayscale 2-tuple thresholds, ROI clamping, and safe `/sd` checks.
+- **Interactive WeAct STM32H743VIT6 Digital Twin & 0.96" ST7735 LCD Twin**: Renders the exact 2×21 dual-row pinout with live GPIO/ADC/PWM/I2C/SPI/SD/DCMI bindings plus a real-time **0.96" ST7735 160×80 [SPI4 · PE10–PE14]** virtual LCD fitted directly inside the PCB screen frame, mirroring live camera video, upstream node frames, and `draw_string` overlays with an expandable 2× preview.
+- **Docked Block Properties Inspector & Hardware-Typed Dropdowns**: Double-click any canvas block to configure it in the right dock (`Video Stream` | `Block Properties`). Replaces error-prone free-text and unbounded numeric inputs with **78 typed dropdown/select controls** and **25 boolean toggles** across all 56 blocks, STM32H743 capability-filtered pin lists (ADC-only pins for `adc_input`, hardware `TIMx` PWM pins for `pwm_buzzer`/`servo_controller` with automatic timer/channel and `boundPins` synchronization), bounded numeric inputs, and optional `Custom` overrides for semi-custom values (I2C addresses, LAB thresholds, ROIs, logic expressions).
+- **Syntax-Highlighted MicroPython Editor & Strict 1:1 Block-Mapping Guard**: Lightweight pixel-aligned MicroPython/OpenMV syntax highlighting (keywords, OpenMV modules, builtins, strings, numbers, and `@node`/`@init` compiler directives) with `Tab` indentation and synchronized selected-node line highlighting in **Split** and **Code** views. Manual edits are validated in real time against the Flow Graph: recognized block-parameter edits offer one-click **Sync ke Block**, while unmapped custom code without a block representation triggers a blocking error banner, red gutter/line markers, `Problems` diagnostics, Run/Deploy lockout, and one-click **Resync 1:1**.
+- **Server-Side SQLite Project Persistence & Project Manager**: Uses server-side SQLite (`node:sqlite` stored in `data/studio.db`) via REST APIs (`/api/projects/*`) with zero browser `localStorage`/`IndexedDB` dependency. Supports creating blank projects, saving snapshots, switching active workspaces, renaming, duplicating, deleting, and automatic persistence of graphs, pins, custom scripts, and active presets.
+- **20 Production Project Presets (`56/56` Block Coverage)**: Built-in searchable **Preset Gallery** (`Presets` toolbar button or `File → Load Preset Project (20)`) spanning 6 engineering categories (`AI & Vision`, `Tracking & Analytics`, `Robotics & Control`, `Industrial Inspection`, `Security & Logging`, `Hardware & Peripherals`). Every preset auto-layouts cleanly onto the canvas, applies hardware pin overrides (`PB0` Servo `TIM3_CH3`, `PA4` `DAC1_OUT1`) when needed, and compiles with zero errors and zero warnings into verified MicroPython `main.py`.
+- **In-Browser TensorFlow Lite Training Studio (`Train ML`)**: Train real `@tensorflow/tfjs` models for **Image Classification**, **Object Detection (Edge Impulse FOMO)** with interactive bounding-box labeling, **Semantic Segmentation**, and **Pose Estimation (Keypoint Heatmaps)** with interactive skeleton annotation — capturing real samples directly from Webcam, connected OpenMV STM32H743 USB stream, or uploaded images.
+- **STM32H743 ARM CMSIS-NN Hardware Optimization & TFLite v3 Compiler**: Performs representative-dataset activation calibration, per-channel symmetric **INT8** weight quantization (`arm_convolve_wrapper_s8`, `arm_depthwise_conv_s8_opt`, `arm_convolve_1x1_s8_fast`, `arm_fully_connected_s8`, `arm_softmax_s8` Cortex-M7 SIMD kernels), **FP16** compression, magnitude weight pruning, 32-byte D-Cache AXI SRAM arena profiling, and verified `TFL3` Schema v3 FlatBuffer binary compilation + direct `/sd/` flash deploy & Flow Graph sync.
 - **AI Pipeline & Hardware Assistant**: Dockable chat panel backed by a server-side `@google/genai` endpoint (`POST /api/ai/chat`) equipped with the live **56-block OpenMV v4.4.1 Knowledge Graph**, port interconnection DAG rules, **WeAct STM32H743VIT6** pinout specs, and live Serial Monitor telemetry. Synthesizes auto-laid-out flow pipelines directly onto the canvas, audits pin conflicts, transmits/reads serial REPL commands, executes live GPIO/ADC/PWM/I2C/`/sd` I/O, and triggers `main.py` flash deploys.
-- **Official OpenMV `usbdbg` Binary Protocol & Live Hardware I/O**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing) for double-buffered 512 KB framebuffer capture, stdout streaming, 1-click `main.py` & `.tflite` flash deployment, and real-time GPIO / ADC / PWM / I2C / MicroSD RPCs.
+- **Official OpenMV `usbdbg` Binary Protocol & Multi-Sensor Hardware Support**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing, 2-phase 6-byte USBDBG packets, `921600` baud with `12000000` fallback, `DTR=true / RTS=false`) for double-buffered 512 KB framebuffer capture, stdout streaming, 1-click `main.py` & `.tflite` flash deployment, and real-time GPIO/ADC/PWM/I2C/MicroSD RPCs. Supports `OV5640`, `OV2640`, `OV7670 (0x76)`, and `OV7690` sensors with automatic `sensor.set_framebuffers(1)` & `QVGA → QQVGA` fallback for low-RAM/OV7670 sensors, plus safety-disabled **Run** and **Deploy** toolbar buttons whenever the board is disconnected or unmapped custom code errors are active.
 
 ### Built-in Preset Catalog (20 Projects · 56/56 Blocks)
 
@@ -81,51 +93,66 @@
 
 ```text
 .
+├── data/
+│   └── studio.db                       # Server-side SQLite project database (auto-created at runtime)
 ├── docs/
-│   ├── screenshot-main.png           # Full-screen Visual Flow IDE capture
-│   ├── screenshot-train-ml.png       # Full-screen TFLite Training & STM32H7 Optimizer capture
-│   ├── screenshot-ai-assistant.png   # Full-screen Visual Flow IDE + AI Pipeline Assistant capture
-│   └── screenshot-presets.png        # Full-screen 20 OpenMV Preset Projects Gallery capture
-├── index.html                        # App entry HTML & font/meta configuration
-├── metadata.json                     # App manifest & hardware permissions
-├── package.json                      # Dependencies & full-stack dev/build/lint scripts
-├── server.ts                         # Express + Vite server & server-side /api/ai/chat endpoint
-├── tsconfig.json                     # TypeScript compiler configuration
-├── vite.config.ts                    # Vite + React + Tailwind v4 bundler config
+│   ├── screenshot-main.png             # Full-screen Visual Flow IDE & STM32H743 ST7735 Digital Twin capture
+│   ├── screenshot-code-editor.png      # MicroPython Syntax Highlighting & Block Properties dropdowns capture
+│   ├── screenshot-projects.png         # Server-Side SQLite Studio Projects Manager modal capture
+│   ├── screenshot-train-ml.png         # Full-screen TFLite Training & STM32H7 Optimizer capture
+│   ├── screenshot-ai-assistant.png     # Full-screen Visual Flow IDE + AI Pipeline Assistant capture
+│   └── screenshot-presets.png          # Full-screen 20 OpenMV Preset Projects Gallery capture
+├── index.html                          # App entry HTML & font/meta configuration
+├── metadata.json                       # App manifest & hardware permissions
+├── package.json                        # Dependencies & full-stack dev/build/lint scripts
+├── server.ts                           # Express + Vite server, /api/projects/* CRUD & /api/ai/* endpoints
+├── server/
+│   └── projectsDb.ts                   # Node.js built-in node:sqlite project repository & schema bootstrap
+├── tsconfig.json                       # TypeScript compiler configuration
+├── vite.config.ts                      # Vite + React + Tailwind v4 bundler config
 └── src/
-    ├── main.tsx                      # React 19 root mount
-    ├── App.tsx                       # IDE state orchestration, AI actions, presets, USB & deploy flows
-    ├── index.css                     # Tailwind v4 entrypoint & canvas dot-grid theme
+    ├── main.tsx                        # React 19 root mount
+    ├── App.tsx                         # IDE state orchestration, SQLite sync, AI actions, presets & USB flows
+    ├── index.css                       # Tailwind v4 entrypoint & canvas dot-grid theme
     ├── ai/
-    │   └── studioKnowledge.ts        # 56-block OpenMV KG, STM32H743 specs & DAG auto-layout materializer
+    │   └── studioKnowledge.ts          # 56-block OpenMV KG, STM32H743 specs & DAG auto-layout materializer
+    ├── api/
+    │   └── projectsApi.ts              # Typed REST client for server-side /api/projects/* SQLite CRUD
     ├── types/
-    │   ├── studio.ts                 # Graph, pinout, telemetry, histogram & device types
-    │   └── web-serial.d.ts           # Strict Web Serial API TypeScript declarations
+    │   ├── studio.ts                   # Graph, pinout, project, telemetry, histogram & device types
+    │   └── web-serial.d.ts             # Strict Web Serial API TypeScript declarations
+    ├── utils/
+    │   └── micropythonSyntax.ts        # Zero-dependency MicroPython/OpenMV line tokenizer & token theme
     ├── data/
-    │   ├── nodeCatalog.ts            # 56 OpenMV v4.4.1 node definitions & default topology
-    │   ├── projectPresets.ts         # 20 verified OpenMV v4.4.1 presets (56/56 block coverage + pin overrides)
-    │   └── stm32h743Pinout.ts        # WeAct STM32H743VIT6 2×21 dual-row pin definitions
+    │   ├── blockParamSchemas.ts        # Typed dropdowns, bounded numerics & STM32H743 pin schemas (56 blocks)
+    │   ├── nodeCatalog.ts              # 56 OpenMV v4.4.1 node definitions & default topology
+    │   ├── projectPresets.ts           # 20 verified OpenMV v4.4.1 presets (56/56 block coverage + pin overrides)
+    │   └── stm32h743Pinout.ts          # WeAct STM32H743VIT6 2×21 dual-row pin definitions
     ├── compiler/
-    │   └── micropythonCompiler.ts    # Topological DAG validator & 1:1 MicroPython codegen
+    │   ├── micropythonCompiler.ts      # Topological DAG validator & 1:1 OpenMV v4.4.1 MicroPython codegen
+    │   └── codeToBlockValidator.ts     # Manual-edit diff validator (Sync-to-Block vs unmapped custom code guard)
     ├── ml/
-    │   ├── types.ts                  # Dataset, annotation, STM32H7 profile & TFLite artifact types
-    │   ├── tfTrainer.ts              # Real TF.js Classification / FOMO / Pose training & inference
-    │   └── tfliteSerializer.ts       # TFLite v3 FlatBuffer compiler, INT8 quantizer & H7 profiler
+    │   ├── types.ts                    # Dataset, annotation, STM32H7 profile & TFLite artifact types
+    │   ├── tfTrainer.ts                # Real TF.js Classification / FOMO / Segmentation / Pose training
+    │   └── tfliteSerializer.ts         # TFLite v3 FlatBuffer compiler, INT8 quantizer & H7 profiler
     ├── hardware/
-    │   ├── openmvProtocol.ts         # OpenMV USBDBG binary protocol, Raw REPL & flash deploy
-    │   ├── peripheralRpc.ts          # Live STM32H743 GPIO / ADC / PWM / I2C / SD & binary deploy RPCs
-    │   └── visionProcessor.ts        # Real-time RGB histogram & overlay canvas pipeline
+    │   ├── openmvProtocol.ts           # OpenMV USBDBG binary protocol (921600 VCP), Raw REPL & flash deploy
+    │   ├── peripheralRpc.ts            # Live STM32H743 GPIO / ADC / PWM / I2C / SD & binary deploy RPCs
+    │   ├── st7735TwinRenderer.ts       # Real-time 0.96" ST7735 160×80 SPI4 onboard LCD digital twin renderer
+    │   └── visionProcessor.ts          # Real-time RGB histogram & overlay canvas pipeline
     └── components/
-        ├── StudioHeader.tsx          # Top menu bar, view switcher, Presets/AI toggles, deploy & USB connect
-        ├── PinoutPanel.tsx           # Interactive STM32H743 PCB digital twin & live I/O panel
-        ├── NodeLibrary.tsx           # Searchable 56-block catalog sidebar (drag or click)
-        ├── FlowCanvas.tsx            # Auto-fitting pan/zoom DAG editor & inline node inspector
-        ├── CodeEditorPanel.tsx       # 1:1 MicroPython viewer/editor with block line mapping
-        ├── MlTrainingStudio.tsx      # Edge Impulse + Teachable Machine TFLite training & optimizer UI
-        ├── PresetGalleryModal.tsx    # Searchable 20-preset gallery with 56/56 block coverage indicator
-        ├── AiAssistantPanel.tsx      # AI Pipeline & Hardware Assistant chat panel with action cards
-        ├── ConsolePanel.tsx          # System Log, live Serial Monitor & graph problem diagnostics
-        └── VideoStreamPanel.tsx      # Double-buffered USB video stream, snapshots & RGB histogram
+        ├── StudioHeader.tsx            # Top menu bar, view switcher, Projects/Presets/AI toggles, Run & Deploy
+        ├── PinoutPanel.tsx             # Interactive STM32H743 PCB digital twin, 0.96" ST7735 LCD & live I/O
+        ├── NodeLibrary.tsx             # Searchable 56-block catalog sidebar (drag or click)
+        ├── FlowCanvas.tsx              # Auto-fitting pan/zoom DAG editor & inline node controls
+        ├── BlockPropertiesPanel.tsx    # Docked right-tab block inspector with typed dropdowns & pin sync
+        ├── CodeEditorPanel.tsx         # Syntax-highlighted MicroPython editor, 1:1 line map & error guard
+        ├── MlTrainingStudio.tsx        # Edge Impulse + Teachable Machine TFLite training & optimizer UI
+        ├── PresetGalleryModal.tsx      # Searchable 20-preset gallery with 56/56 block coverage indicator
+        ├── ProjectListModal.tsx        # Server-side SQLite project list, create, rename, duplicate & switch UI
+        ├── AiAssistantPanel.tsx        # AI Pipeline & Hardware Assistant chat panel with action cards
+        ├── ConsolePanel.tsx            # System Log, live Serial Monitor & graph/code problem diagnostics
+        └── VideoStreamPanel.tsx        # Double-buffered USB video stream, snapshots & RGB histogram
 ```
 
 ---
@@ -136,41 +163,51 @@
 flowchart TB
     subgraph UI["Frontend IDE Workspace (React 19 + TypeScript)"]
         direction LR
-        PIN["PinoutPanel\nSTM32H743 2×21 Digital Twin\n& Live Peripheral I/O"]
-        LIB["NodeLibrary & Presets\n56 OpenMV Blocks · 20 Presets"]
-        CANVAS["FlowCanvas\nInteractive DAG Editor\n& Node Inspector"]
-        CODE["CodeEditorPanel\n1:1 MicroPython View\n& Line Mapping"]
+        PIN["PinoutPanel\nSTM32H743 2×21 Digital Twin\n+ 0.96″ ST7735 LCD Twin"]
+        LIB["NodeLibrary, Presets & Projects\n56 Blocks · 20 Presets · SQLite Projects"]
+        CANVAS["FlowCanvas\nInteractive DAG Editor"]
+        PROPS["BlockPropertiesPanel\nTyped Dropdowns & Pin Sync"]
+        CODE["CodeEditorPanel\nSyntax Highlighting, 1:1 Line Map\n& Unmapped Code Guard"]
         ML["MlTrainingStudio\nTF.js Training & CMSIS-NN\nTFLite v3 Compiler"]
         AIUI["AiAssistantPanel\nChat + Action Cards"]
         VIDEO["VideoStreamPanel\nrAF Frame Presenter\n& RGB Histogram"]
         CONSOLE["ConsolePanel\nSerial Monitor & Problems"]
     end
 
-    subgraph BACKEND["Server-Side AI Backend (Express + @google/genai)"]
-        API["server.ts\nPOST /api/ai/chat · GET /api/ai/health\n56-Block KG + STM32H743 Specs + Live Context"]
+    subgraph BACKEND["Full-Stack Backend (Express + node:sqlite + @google/genai)"]
+        API["server.ts\n/api/projects/* · /api/ai/chat · /api/health"]
+        DB[("server/projectsDb.ts\nSQLite (data/studio.db)")]
     end
 
-    subgraph COMPILER["Compilation & Diagnostics Engine"]
+    subgraph COMPILER["Compilation & Validation Engine"]
         DAG["micropythonCompiler.ts\nTopological Sort · Cycle/Pin Validation\n1:1 OpenMV v4.4.1 Codegen (main.py)"]
+        VAL["codeToBlockValidator.ts\n& micropythonSyntax.ts\n1:1 Sync vs Custom-Code Error Guard"]
     end
 
-    subgraph TRANSPORT["Browser Hardware Transport Layer"]
-        OMV["openmvProtocol.ts\nOpenMV USBDBG (0x30 Framing)\n512KB Double-Buffered Framebuffer\nMicroPython Raw REPL & Flash Deploy"]
+    subgraph TRANSPORT["Browser Hardware Transport & Digital Twin Layer"]
+        OMV["openmvProtocol.ts\nOpenMV USBDBG (0x30 · 921600 VCP)\n512KB Double-Buffered Framebuffer\nMicroPython Raw REPL & Flash Deploy"]
         RPC["peripheralRpc.ts\nGPIO · ADC · PWM · I2C · /sd & .tflite RPCs"]
+        LCD["st7735TwinRenderer.ts\n0.96″ ST7735 160×80 SPI4 Twin"]
         UVC["MediaDevices UVC\nStandard USB Camera Stream"]
         VIS["visionProcessor.ts\nCanvas Overlay & Live RGB Histogram"]
     end
 
     subgraph HW["Target Hardware — WeAct Studio STM32H743VIT6"]
         MCU["ARM Cortex-M7 @ 480 MHz\n2MB Flash · 1MB SRAM\nOpenMV Firmware v4.4.1"]
-        PERIPH["24-pin DCMI Camera (OV5640/OV2640)\n0.96″ ST7789 SPI4 TFT · SDMMC1 MicroSD\nGPIO · ADC · DAC · TIM PWM · I2C · SPI · UART · FDCAN"]
+        PERIPH["24-pin DCMI Camera (OV5640/OV2640/OV7670)\n0.96″ ST7735 SPI4 TFT · SDMMC1 MicroSD\nGPIO · ADC · DAC · TIM PWM · I2C · SPI · UART · FDCAN"]
     end
 
-    LIB -->|"Add Node / Load Preset"| CANVAS
+    LIB -->|"Add Node / Load Preset / Switch Project"| CANVAS
+    LIB <-->|"REST CRUD (/api/projects/*)"| API
+    API <-->|"SQLite Queries"| DB
+    PROPS <-->|"Typed Params & Pin Sync"| CANVAS
     PIN <-->|"Bound Pins & Overrides"| CANVAS
     CANVAS -->|"Nodes + Edges + Pin Config"| DAG
     DAG -->|"Compiled main.py + Line Ranges"| CODE
+    CODE <-->|"Tokenize & Validate Manual Edits"| VAL
+    VAL -->|"Sync ke Block"| CANVAS
     DAG -->|"Graph Problems"| CONSOLE
+    VAL -->|"Unmapped Code Errors"| CONSOLE
 
     AIUI <-->|"Live Context & Structured Actions"| API
     AIUI -->|"Build / Edit Flow & Pins"| CANVAS
@@ -187,20 +224,28 @@ flowchart TB
     OMV -->|"Buffered JPEG / RGB565 Frames"| VIS
     UVC -->|"Video Frame Capture"| VIS
     VIS -->|"Rendered Canvas + Histogram"| VIDEO
+    VIS -->|"Live Frame + draw_string Overlay"| LCD
+    LCD -->|"160×80 Virtual LCD"| PIN
     VIS -->|"Live Stage Thumbnails"| CANVAS
     OMV -->|"TX/RX Stdout & REPL"| CONSOLE
 ```
 
 ### Architecture Layers
 
-1. **Workspace UI Layer (`src/components/`)**: Multi-panel IDE layout combining the hardware pinout configurator on the left, the searchable 56-block library + visual flow canvas (or Split/Code/`Train ML` views) + serial console in the center, a searchable **20-Preset Gallery Modal**, and dockable right panels for the buffered USB video stream + **AI Pipeline Assistant**.
-2. **Knowledge Graph & Preset Layer (`src/ai/studioKnowledge.ts`, `src/data/projectPresets.ts`)**: Serializes all 56 OpenMV v4.4.1 blocks, port compatibility rules, and WeAct STM32H743VIT6 pinout specs into a shared contract, plus provides a deterministic topological column auto-layout engine (`materializeAiFlowGraph`) used by both the 20 built-in presets and AI-synthesized pipelines.
-3. **Server-Side AI Endpoint (`server.ts`)**: Express server mounting Vite middleware in development and serving `dist/` in production while exposing `POST /api/ai/chat` and `GET /api/ai/health` backed by `@google/genai` with structured action schemas and server-only `GEMINI_API_KEY` handling.
-4. **1:1 Compilation Layer (`src/compiler/micropythonCompiler.ts`)**: Converts the current DAG and active pinout bindings into syntax-clean OpenMV v4.4.1 MicroPython using Kahn's topological sort, emitting deterministic variable bindings, per-node line ranges, and conflict diagnostics.
-5. **Hardware Transport & Vision Layer (`src/hardware/`)**:
-   - `openmvProtocol.ts` drives the official OpenMV `usbdbg.h` binary protocol over the Web Serial API (polling `USBDBG_FB_SIZE` / `USBDBG_FB_DUMP` into a double-buffered `Uint8Array` ring to avoid frame tearing, plus `USBDBG_SCRIPT_EXEC`, `USBDBG_SCRIPT_STOP`, `USBDBG_TX_BUF`, and `USBDBG_SYS_RESET`), and supports standard MicroPython Raw REPL for direct flash writes.
+1. **Workspace UI Layer (`src/components/`)**: Multi-panel IDE layout combining the hardware pinout & 0.96" ST7735 LCD digital twin on the left, the searchable 56-block library + visual flow canvas (or Split/Code/`Train ML` views) + serial console in the center, modals for **Studio Projects (SQLite)** and the **20-Preset Gallery**, and dockable right panels for `Video Stream` | `Block Properties` and the **AI Pipeline Assistant**.
+2. **Server-Side Persistence & AI Backend (`server.ts`, `server/projectsDb.ts`, `src/api/projectsApi.ts`)**: Express server mounting Vite middleware in development and serving `dist/` in production while exposing:
+   - **Project Persistence (`node:sqlite` → `data/studio.db`)**: `GET /api/projects`, `GET /api/projects/active`, `GET /api/projects/:id`, `POST /api/projects`, `PUT /api/projects/:id`, `POST /api/projects/:id/activate`, `POST /api/projects/:id/duplicate`, `DELETE /api/projects/:id`, and `GET /api/health`.
+   - **AI Pipeline Assistant (`@google/genai`)**: `POST /api/ai/chat` and `GET /api/ai/health` with structured action schemas and server-only `GEMINI_API_KEY` handling.
+3. **Knowledge Graph, Typed Schemas & Presets (`src/ai/studioKnowledge.ts`, `src/data/blockParamSchemas.ts`, `src/data/projectPresets.ts`)**: Encodes all 56 OpenMV v4.4.1 blocks, port compatibility rules, typed parameter dropdown/pin schemas, and WeAct STM32H743VIT6 hardware specs, paired with a deterministic topological column auto-layout engine (`materializeAiFlowGraph`).
+4. **1:1 Compilation, Syntax Highlighting & Custom-Code Guard (`src/compiler/`, `src/utils/micropythonSyntax.ts`)**:
+   - `micropythonCompiler.ts` converts the DAG and active pinout bindings into syntax-clean OpenMV v4.4.1 MicroPython using Kahn's topological sort, emitting deterministic variable bindings, per-node line ranges, and pin/graph conflict diagnostics.
+   - `micropythonSyntax.ts` tokenizes MicroPython/OpenMV code with verbatim character fidelity so `<pre>` syntax overlays remain pixel-aligned with the `<textarea>` editor.
+   - `codeToBlockValidator.ts` diffs manual code edits against compiled output to distinguish 1:1 mappable block parameter changes (syncable via **Sync ke Block**) from unsupported custom code without a block representation.
+5. **Hardware Transport, Digital Twin & Vision Layer (`src/hardware/`)**:
+   - `openmvProtocol.ts` drives the official OpenMV `usbdbg.h` binary protocol over Web Serial (`921600` baud with `12000000` fallback, `DTR=true / RTS=false`, 2-phase 6-byte USBDBG framing, double-buffered 512 KB framebuffer polling, and MicroPython Raw REPL flash writes) with automatic `OV7670 (0x76)` single-framebuffer safeguards.
    - `peripheralRpc.ts` executes atomic MicroPython snippets on the connected STM32H743 to read/write GPIO states, sample ADC channels, update hardware timer PWM frequency/duty, scan I2C buses, list `/sd` files, and flash chunked `.tflite` + `labels.txt` binaries.
-   - `visionProcessor.ts` computes real pixel histograms and renders HUD overlays (tracking reticles, grid, FPS) directly onto the `<canvas>` presenter.
+   - `st7735TwinRenderer.ts` renders the live 0.96" ST7735 160×80 SPI4 onboard LCD directly onto the PCB digital twin and expandable preview modal.
+   - `visionProcessor.ts` computes real pixel histograms and renders HUD overlays (tracking reticles, grid, FPS) onto the `<canvas>` presenter.
 
 ---
 
@@ -209,14 +254,16 @@ flowchart TB
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
 | **UI Framework** | React 19, TypeScript | Component architecture, strict typing, hooks-based state |
-| **Build Tooling** | Vite 8, `@vitejs/plugin-react` | Fast HMR dev server and optimized production bundling |
+| **Build Tooling** | Vite 8, `@vitejs/plugin-react` | Fast dev server and optimized production bundling |
 | **Styling & Icons** | Tailwind CSS v4, Lucide React | Utility styling, dot-grid canvas, crisp IDE iconography |
-| **Edge ML Engine** | TensorFlow.js (`@tensorflow/tfjs`) + Custom TFLite v3 FlatBuffer Compiler | Real in-browser Classification / FOMO / Pose training, INT8 CMSIS-NN quantization, pruning & `.tflite` binary serialization |
+| **Project Database** | Node.js `node:sqlite` + Express | Server-side SQLite persistence (`data/studio.db`) via `/api/projects/*` REST API |
+| **Code Editor & Compiler** | Custom MicroPython Tokenizer + Kahn DAG Compiler + 1:1 Validator | Pixel-aligned syntax highlighting, 1:1 OpenMV v4.4.1 codegen, Sync-to-Block & unmapped code blocking |
+| **Edge ML Engine** | TensorFlow.js (`@tensorflow/tfjs`) + Custom TFLite v3 FlatBuffer Compiler | Real in-browser Classification / FOMO / Segmentation / Pose training, INT8 CMSIS-NN quantization, pruning & `.tflite` binary serialization |
 | **AI Pipeline Assistant** | Express + `@google/genai` (server-side) | Knowledge-graph-grounded OpenMV pipeline synthesis, pin conflict auditing, serial diagnostics & flash actions |
 | **Hardware I/O** | Web Serial API (`navigator.serial`) | Direct USB VCP OpenMV `usbdbg` protocol, MicroPython Raw REPL & chunked binary flash deploy |
-| **Video Capture** | MediaDevices API (`getUserMedia`) & HTML5 Canvas 2D | USB UVC capture, double-buffered JPEG/RGB565 decode, PNG/WebM recording |
-| **Target Firmware** | OpenMV v4.4.1 (MicroPython) | `sensor`, `image`, `tf`, `mjpeg`, `display`, `pyb`, `machine`, `os` |
-| **Target Board** | WeAct Studio STM32H743VIT6 | ARM Cortex-M7 @ 480 MHz, 2 MB Flash, 1 MB SRAM, 2×21 headers |
+| **Video & LCD Twin** | MediaDevices API (`getUserMedia`) & HTML5 Canvas 2D | USB UVC capture, double-buffered JPEG/RGB565 decode, 0.96" ST7735 160×80 LCD twin, PNG/WebM recording |
+| **Target Firmware** | OpenMV v4.4.1 (MicroPython) | `sensor`, `image`, `tf`, `mjpeg`, `display`, `lcd`, `pyb`, `machine`, `os` |
+| **Target Board** | WeAct Studio STM32H743VIT6 | ARM Cortex-M7 @ 480 MHz, 2 MB Flash, 1 MB SRAM, 0.96" ST7735 SPI4 TFT, 2×21 headers |
 
 ---
 
@@ -224,7 +271,7 @@ flowchart TB
 
 ### Prerequisites
 
-- **Node.js** `>= 20.x` and **npm** `>= 10.x`
+- **Node.js** `>= 22.5` (required for built-in `node:sqlite` server persistence) and **npm** `>= 10.x`
 - **Chromium-based browser** (Google Chrome or Microsoft Edge) for **Web Serial API** USB hardware access (`localhost` or HTTPS required)
 - **`GEMINI_API_KEY`** environment variable configured on the server (see `.env.example`) to enable the **AI Pipeline Assistant**
 
@@ -237,7 +284,7 @@ npm install
 # 2. Configure server environment variables (copy .env.example -> .env and set GEMINI_API_KEY)
 cp .env.example .env
 
-# 3. Start the full-stack Express + Vite server on http://localhost:3000
+# 3. Start the full-stack Express + Vite + SQLite server on http://localhost:3000
 npm run dev
 ```
 
@@ -250,7 +297,7 @@ npm run lint
 # Build the production frontend bundle into ./dist
 npm run build
 
-# Run the production Express server (serves ./dist + /api/ai/*)
+# Run the production Express server (serves ./dist + /api/projects/* + /api/ai/*)
 NODE_ENV=production npx tsx server.ts
 ```
 
@@ -260,11 +307,12 @@ NODE_ENV=production npx tsx server.ts
 
 ### 1. Deploy the Full-Stack Application
 
-Embedded Vision Studio runs as an Express + Vite full-stack Node.js service (`server.ts`) serving both the compiled SPA (`dist/`) and the server-side AI Assistant routes (`/api/ai/chat`, `/api/ai/health`). Because the Web Serial API requires a **secure context (HTTPS)** outside `localhost`, deploy behind TLS on any Node.js container host:
+Embedded Vision Studio runs as an Express + Vite full-stack Node.js service (`server.ts`) serving the compiled SPA (`dist/`), server-side SQLite project persistence (`/api/projects/*` backed by `data/studio.db`), and the server-side AI Assistant routes (`/api/ai/chat`, `/api/ai/health`). Because the Web Serial API requires a **secure context (HTTPS)** outside `localhost`, deploy behind TLS on any Node.js 22+ container host:
 
 - **Container / Cloud Run / Fly.io / Render**:
   - Build command: `npm install && npm run build`
   - Start command: `NODE_ENV=production npx tsx server.ts` (or `npm start` on Node 22+ with TypeScript stripping)
+  - Persistent storage: mount a writable volume at `./data` to retain `data/studio.db` across restarts
   - Required environment variable: `GEMINI_API_KEY` (kept strictly server-side)
   - Default port: `3000` (configurable via `PORT`)
 
@@ -272,9 +320,9 @@ Embedded Vision Studio runs as an Express + Vite full-stack Node.js service (`se
 
 1. Flash **OpenMV Firmware v4.4.1** for **WeAct STM32H743** onto your board and connect it via USB Type-C.
 2. Open **Embedded Vision Studio** in Chrome or Edge.
-3. Click **Connect → OpenMV USB VCP (Web Serial)** (or **MicroPython REPL Serial**) and select the STM32 Virtual COM Port.
-4. Build or edit your vision pipeline on the flow canvas and verify the generated script in **Split** or **Code** view.
-5. Click **Run** to stream live execution + USB framebuffer video, or click **Deploy** (or **Board → Deploy main.py & Reboot Standalone**) to write the compiled `main.py` directly into the STM32H743 onboard flash filesystem so it runs autonomously on power-up.
+3. Click **Connect → OpenMV USB VCP (Web Serial)** (or **MicroPython REPL Serial**) and select the STM32 Virtual COM Port (`0x1209:0xABD1`).
+4. Build or customize your vision pipeline on the flow canvas (double-click any block to adjust typed settings in **Block Properties**) and inspect the syntax-highlighted `main.py` in **Split** or **Code** view.
+5. Once connected (enabling the **Run** and **Deploy** toolbar actions), click **Run** to stream live execution + USB framebuffer video + live 0.96" ST7735 LCD twin output, or click **Deploy** (or **Board → Deploy main.py & Reboot Standalone**) to write the compiled `main.py` directly into the STM32H743 onboard flash filesystem so it runs autonomously on power-up.
 
 ---
 
