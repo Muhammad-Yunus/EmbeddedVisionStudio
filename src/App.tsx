@@ -307,6 +307,9 @@ export default function App() {
     setSelectedNodeId(nodeId);
     setShowRightPanel(true);
     setRightSidebarTab('properties');
+    if (window.innerWidth < 1520) {
+      setShowAiPanel(false);
+    }
   }, []);
 
   // === Shared Frame Ingestion Pipeline (OpenMV VCP & USB UVC both pipe real pixels here) ===

@@ -387,7 +387,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     origX: number;
     origY: number;
     sourcePortId?: string;
+    pointerId?: number;
+    hasMoved?: boolean;
   } | null>(null);
+  const lastNodeTapRef = useRef<{ nodeId: string; time: number } | null>(null);
 
   const [wireDraft, setWireDraft] = useState<{
     sourceNodeId: string;
@@ -471,17 +474,20 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     return true;
   }, [nodes]);
 
-  // Trigger clean fit whenever an AI-generated pipeline replaces or updates the graph
+  const handleFitViewRef = useRef(handleFitView);
+  handleFitViewRef.current = handleFitView;
+
+  // Trigger clean fit only when an explicit fitRequestVersion bump occurs (preset/project load or AI graph replace)
   useEffect(() => {
     if (fitRequestVersion <= 0) return;
     userInteractedRef.current = false;
-    const raf = requestAnimationFrame(() => handleFitView());
-    const t = window.setTimeout(() => handleFitView(), 80);
+    const raf = requestAnimationFrame(() => handleFitViewRef.current());
+    const t = window.setTimeout(() => handleFitViewRef.current(), 80);
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [fitRequestVersion, handleFitView]);
+  }, [fitRequestVersion]);
 
   // Fit immediately on mount, font load, and container resize (until the user manually pans or zooms)
   useLayoutEffect(() => {
@@ -588,6 +594,18 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         y: drag.origY + (e.clientY - drag.startY),
       });
     } else if (drag.type === 'node' && drag.nodeId) {
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (!drag.hasMoved) {
+        if (dist < 4) return;
+        drag.hasMoved = true;
+        if (drag.pointerId !== undefined) {
+          try {
+            containerRef.current?.setPointerCapture(drag.pointerId);
+          } catch {
+            // ignore if pointer already released
+          }
+        }
+      }
       userInteractedRef.current = true;
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
@@ -611,6 +629,23 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         }
       }
       setWireDraft(null);
+    } else if (drag?.type === 'node' && drag.nodeId && !drag.hasMoved) {
+      const now = performance.now();
+      const prev = lastNodeTapRef.current;
+      if (prev && prev.nodeId === drag.nodeId && now - prev.time <= 420) {
+        lastNodeTapRef.current = null;
+        onSelectNode(drag.nodeId);
+        onOpenNodeProperties(drag.nodeId);
+      } else {
+        lastNodeTapRef.current = { nodeId: drag.nodeId, time: now };
+      }
+    }
+    if (containerRef.current?.hasPointerCapture(e.pointerId)) {
+      try {
+        containerRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
     }
     dragRef.current = null;
   };
@@ -870,12 +905,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   startY: e.clientY,
                   origX: node.x,
                   origY: node.y,
+                  pointerId: e.pointerId,
+                  hasMoved: false,
                 };
-                containerRef.current?.setPointerCapture(e.pointerId);
               }}
               onDoubleClick={(e) => {
                 if ((e.target as HTMLElement).closest('button, input, select')) return;
                 e.stopPropagation();
+                lastNodeTapRef.current = null;
                 onSelectNode(node.id);
                 onOpenNodeProperties(node.id);
               }}
