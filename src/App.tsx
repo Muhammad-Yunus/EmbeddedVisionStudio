@@ -37,6 +37,7 @@ import {
   ProjectPreset,
 } from './data/projectPresets';
 import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
+import { resolveSyncedNodeUpdates } from './data/blockParamSchemas';
 import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NODE_LIBRARY_CATALOG, NodeTemplate } from './data/nodeCatalog';
 import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
 import { ATTR_IDS, DecodedOpenMVFrame, OpenMVSerialDriver } from './hardware/openmvProtocol';
@@ -1523,11 +1524,13 @@ export default function App() {
     setNodes((prev) =>
       prev.map((n) => {
         if (n.id !== nodeId) return n;
-        const nextParams = { ...n.params, [key]: value };
-        let nextBoundPins = n.boundPins;
-        if (key === 'pin' && typeof value === 'string' && /^P[A-K]\d{1,2}$/i.test(value.trim())) {
-          nextBoundPins = [value.trim().toUpperCase()];
-        }
+        const synced = resolveSyncedNodeUpdates(n.type, key, value);
+        const nextParams = {
+          ...n.params,
+          ...(synced.extraParams ?? {}),
+          [key]: value,
+        };
+        const nextBoundPins = synced.boundPins ?? n.boundPins;
         return { ...n, params: nextParams, boundPins: nextBoundPins };
       })
     );

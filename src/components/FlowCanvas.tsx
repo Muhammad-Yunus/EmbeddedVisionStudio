@@ -954,11 +954,27 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       <select
                         value={String(node.params.framesize)}
                         onChange={(e) => onUpdateNodeParam(node.id, 'framesize', e.target.value)}
-                        className="bg-[#F8F9FB] border border-[#E2E6ED] rounded px-1 py-0.5 text-[9px] text-[#1F2328]"
+                        className="bg-[#F8F9FB] border border-[#E2E6ED] rounded px-1 py-0.5 text-[9px] text-[#1F2328] max-w-[92px]"
                       >
+                        {!['QQVGA', 'QVGA', 'VGA', 'HQVGA', 'QQCIF', 'QCIF', 'CIF', 'B64X64', 'B128X128', 'B160X120', 'B320X240', 'LCD'].includes(
+                          String(node.params.framesize)
+                        ) && (
+                          <option value={String(node.params.framesize)}>
+                            {String(node.params.framesize)}
+                          </option>
+                        )}
                         <option value="QQVGA">160x120</option>
                         <option value="QVGA">320x240</option>
                         <option value="VGA">640x480</option>
+                        <option value="HQVGA">240x160</option>
+                        <option value="QQCIF">88x72</option>
+                        <option value="QCIF">176x144</option>
+                        <option value="CIF">352x288</option>
+                        <option value="B64X64">64x64</option>
+                        <option value="B128X128">128x128</option>
+                        <option value="B160X120">B160x120</option>
+                        <option value="B320X240">B320x240</option>
+                        <option value="LCD">128x160</option>
                       </select>
                       <select
                         value={String(node.params.pixformat)}
