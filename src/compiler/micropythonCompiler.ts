@@ -37,6 +37,46 @@ function pyBool(val: unknown, fallback = false): string {
   return fallback ? 'True' : 'False';
 }
 
+function sanitizeComment(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+}
+
+function safeEnumIdent(val: unknown, fallback: string, allowed?: Set<string>): string {
+  const cleaned = String(val ?? fallback)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, '');
+  if (!cleaned) return fallback;
+  if (allowed && !allowed.has(cleaned)) return fallback;
+  return cleaned;
+}
+
+function safeIntLiteralStr(val: unknown, fallback: string): string {
+  const s = String(val ?? fallback).trim();
+  return /^(0x[0-9a-fA-F]+|\d+)$/.test(s) ? s : fallback;
+}
+
+const VALID_PIXFORMATS = new Set(['RGB565', 'GRAYSCALE', 'BAYER', 'JPEG']);
+const VALID_FRAMESIZES = new Set([
+  'QQQVGA',
+  'QQVGA',
+  'QVGA',
+  'VGA',
+  'SVGA',
+  'XGA',
+  'QQCIF',
+  'QCIF',
+  'CIF',
+  'B128X128',
+  'B240X240',
+  'B320X320',
+  'HD',
+  'WQXGA2',
+]);
+const PY_MODULE_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
 function safePin(val: unknown, fallback: string): string {
   const s = String(val ?? fallback).trim().toUpperCase();
   return /^P[A-K]\d{1,2}$/.test(s) ? s : fallback;
@@ -288,7 +328,10 @@ export function compileFlowGraphToMicroPython(
   };
 
   // 4. Compute exact required OpenMV 4.4.1 MicroPython imports
-  const imports = new Set<string>(['time', ...softwareModules]);
+  const safeSwMods = Array.isArray(softwareModules)
+    ? softwareModules.map((m) => String(m ?? '').trim()).filter((m) => PY_MODULE_RE.test(m))
+    : [];
+  const imports = new Set<string>(['time', ...safeSwMods]);
   const execOrder = sortedNodeIds.length === nodes.length ? sortedNodeIds : nodes.map((n) => n.id);
   const orderedNodes = execOrder.map((id) => nodeById.get(id)!).filter(Boolean);
 
@@ -457,7 +500,9 @@ export function compileFlowGraphToMicroPython(
     lines.push('');
     lines.push('# === STM32H743 Pinout Mapping (from Pinout Configurator) ===');
     for (const p of activePins) {
-      lines.push(`# ${p.portName.padEnd(5, ' ')} -> ${p.activeFunction} [${p.category}]`);
+      lines.push(
+        `# ${sanitizeComment(p.portName).padEnd(5, ' ')} -> ${sanitizeComment(p.activeFunction)} [${sanitizeComment(p.category)}]`
+      );
     }
   }
 
@@ -581,11 +626,11 @@ export function compileFlowGraphToMicroPython(
 
     switch (node.type) {
       case 'camera_input': {
-        const sensorName = String(node.params.sensor ?? 'OV5640');
-        const pixformat = String(node.params.pixformat ?? 'RGB565');
-        const framesize = String(node.params.framesize ?? 'QQVGA');
+        const sensorName = sanitizeComment(node.params.sensor ?? 'OV5640') || 'OV5640';
+        const pixformat = safeEnumIdent(node.params.pixformat, 'RGB565', VALID_PIXFORMATS);
+        const framesize = safeEnumIdent(node.params.framesize, 'QQVGA', VALID_FRAMESIZES);
         const autoGain = pyBool(node.params.autoGain, true);
-        initChunk.push(`# @init ${node.id} (${node.title} — Sensor: ${sensorName})`);
+        initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} — Sensor: ${sensorName})`);
         initChunk.push('sensor.reset()');
         initChunk.push(`sensor.set_pixformat(sensor.${pixformat})`);
         initChunk.push(`sensor.set_framesize(sensor.${framesize})`);
@@ -599,7 +644,7 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('sensor.skip_frames(time=2000)');
         initChunk.push(`sensor.set_auto_gain(${autoGain})`);
         initChunk.push('sensor.set_auto_whitebal(False)');
-        initChunk.push(`print("[EVS] Camera ${sensorName} ready — streaming frames")`);
+        initChunk.push(`print(${pyStr(`[EVS] Camera ${sensorName} ready — streaming frames`)})`);
         sensorAlreadyInit = true;
         break;
       }
@@ -770,7 +815,7 @@ export function compileFlowGraphToMicroPython(
               : rot === 2
                 ? '(image.TRANSPOSE | image.HMIRROR | image.VFLIP)'
                 : '0';
-        initChunk.push(`# @init ${node.id} (${node.title} — 0.96" ST7735 ${w}x${h} rot=${rot} ${String(node.params.spiBus ?? 'SPI4')})`);
+        initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} — 0.96" ST7735 ${w}x${h} rot=${rot} ${sanitizeComment(node.params.spiBus ?? 'SPI4')})`);
         initChunk.push(`lcd_bl_${v} = _open_pin("PE10", pyb.Pin.OUT_PP)`);
         initChunk.push(`lcd_bl_${v}.value(${blVal})`);
         initChunk.push(`lcd_hint_${v} = ${rotHintExpr}`);
@@ -823,29 +868,29 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'i2c_sensor': {
-        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)})`);
         initChunk.push(
-          `i2c_${v} = machine.I2C(${pyNum(node.params.bus, 1)}, freq=${pyNum(node.params.freqHz, 400000)})`
+          `i2c_${v} = machine.I2C(${pyNum(node.params.bus, 1)}, freq=${Math.max(1000, pyNum(node.params.freqHz, 400000))})`
         );
-        initChunk.push(`i2c_addr_${v} = int(${pyStr(node.params.address ?? '0x3C')}, 0)`);
+        initChunk.push(`i2c_addr_${v} = int(${pyStr(safeIntLiteralStr(node.params.address, '0x3C'))}, 0)`);
         break;
       }
       case 'spi_device': {
-        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)})`);
         initChunk.push(
-          `spi_${v} = machine.SPI(${pyNum(node.params.bus, 2)}, baudrate=${pyNum(node.params.baudRate, 12000000)})`
+          `spi_${v} = machine.SPI(${pyNum(node.params.bus, 2)}, baudrate=${Math.max(1000, pyNum(node.params.baudRate, 12000000))})`
         );
         break;
       }
       case 'can_bus': {
         const bus = pyNum(node.params.bus, 1);
         const baud = Math.max(10000, pyNum(node.params.baudRate, 500000));
-        initChunk.push(`# @init ${node.id} (${node.title} @ ${baud} bps)`);
+        initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} @ ${baud} bps)`);
         initChunk.push(`try:`);
         initChunk.push(`    can_${v} = pyb.CAN(${bus}, pyb.CAN.NORMAL, baudrate=${baud})`);
         initChunk.push(`except TypeError:`);
         initChunk.push(`    can_${v} = pyb.CAN(${bus}, pyb.CAN.NORMAL, prescaler=max(1, int(48000000 // (${baud} * 16))))`);
-        initChunk.push(`can_id_${v} = int(${pyStr(node.params.canId ?? '0x123')}, 0)`);
+        initChunk.push(`can_id_${v} = int(${pyStr(safeIntLiteralStr(node.params.canId, '0x123'))}, 0)`);
         break;
       }
       case 'onboard_led': {
@@ -869,7 +914,7 @@ export function compileFlowGraphToMicroPython(
       case 'pwm_buzzer': {
         const pin = safePin(node.params.pin, 'PB13');
         const tim = pyNum(node.params.timer, 1);
-        const freq = pyNum(node.params.freqHz, 2400);
+        const freq = Math.max(1, Math.round(pyNum(node.params.freqHz, 2400)));
         const pinFn = pinMap.get(pin)?.activeFunction ?? '';
         const fnChMatch = /TIM\d+_CH(\d+)/i.exec(pinFn);
         const ch =
@@ -938,7 +983,8 @@ export function compileFlowGraphToMicroPython(
 
     if (initChunk.length > 0) {
       lines.push('');
-      const range = pushLines(initChunk);
+      const safeInitChunk = initChunk.map((ln) => (ln.startsWith('#') ? `# ${sanitizeComment(ln.slice(1))}` : ln));
+      const range = pushLines(safeInitChunk);
       nodeLineRanges[node.id] = {
         start: range.start,
         end: range.end,
@@ -958,7 +1004,7 @@ export function compileFlowGraphToMicroPython(
 
   for (const node of orderedNodes) {
     const v = varNameById.get(node.id)!;
-    const body: string[] = [`    # @node ${node.id} [${node.type}] — ${node.title}`];
+    const body: string[] = [`    # @node ${sanitizeComment(node.id)} [${sanitizeComment(node.type)}] — ${sanitizeComment(node.title)}`];
 
     switch (node.type) {
       // --- SOURCES ---
@@ -1343,7 +1389,7 @@ export function compileFlowGraphToMicroPython(
         body.push(`    if ${annOut} is not None and tpl_${v} is not None:`);
         body.push(`        if ${annOut}.bpp() != 1:`);
         body.push(`            ${annOut}.to_grayscale()`);
-        body.push(`        _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${pyNum(node.params.step, 4)}, search=image.${searchMode})`);
+        body.push(`        _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${Math.max(1, Math.round(pyNum(node.params.step, 4)))}, search=image.${searchMode})`);
         body.push(`        if _r:`);
         body.push(`            ${foundOut} = True`);
         body.push(`            ${annOut}.draw_rectangle(_r, color=255)`);
@@ -1539,11 +1585,14 @@ export function compileFlowGraphToMicroPython(
         const imgIn = resolveInput(node.id, 'image', 'None');
         const cirOut = outVar(node.id, 'circles');
         const annOut = outVar(node.id, 'annotated');
+        const rMin = Math.max(1, Math.round(pyNum(node.params.rMin, 6)));
+        const rMax = Math.max(rMin, Math.round(pyNum(node.params.rMax, 45)));
+        const rStep = Math.max(1, Math.round(pyNum(node.params.rStep, 2)));
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${cirOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(
-          `        for _c in ${annOut}.find_circles(threshold=${pyNum(node.params.threshold, 2000)}, r_min=${pyNum(node.params.rMin, 6)}, r_max=${pyNum(node.params.rMax, 45)}, r_step=${pyNum(node.params.rStep, 2)}):`
+          `        for _c in ${annOut}.find_circles(threshold=${pyNum(node.params.threshold, 2000)}, r_min=${rMin}, r_max=${rMax}, r_step=${rStep}):`
         );
         body.push(`            ${annOut}.draw_circle(_c.x(), _c.y(), _c.r(), color=(0, 255, 0))`);
         body.push(`            ${cirOut}.append({"cx": _c.x(), "cy": _c.y(), "r": _c.r()})`);
@@ -1650,7 +1699,7 @@ export function compileFlowGraphToMicroPython(
         }
         body.push(`        ${imgOut} = lcd_canvas_${v}`);
         if (customText) {
-          const textLines = customText.split('\\n').slice(0, 6);
+          const textLines = customText.split(/\\n|\r?\n/).slice(0, 6);
           textLines.forEach((lineText, idx) => {
             body.push(
               `    ${imgOut}.draw_string(${textX}, ${textY + idx * 12}, ${pyStr(lineText)}, color=(${tr}, ${tg}, ${tb}))`
@@ -1726,7 +1775,7 @@ export function compileFlowGraphToMicroPython(
       }
       case 'usb_vcp_debug': {
         const dataIn = resolveInput(node.id, 'data', '{"frame": frame_idx, "fps": round(clock.fps(), 1)}');
-        const fmt = String(node.params.format ?? 'JSON');
+        const fmt = sanitizeComment(node.params.format ?? 'JSON') || 'JSON';
         const baud = pyNum(node.params.baudRate, 115200);
         body.push(`    # USB VCP CDC telemetry (${baud} bps, ${fmt})`);
         if (fmt === 'JSON') {
@@ -1806,7 +1855,7 @@ export function compileFlowGraphToMicroPython(
       }
       case 'pwm_buzzer': {
         const trigIn = resolveInput(node.id, 'enable', 'False');
-        const duty = pyNum(node.params.dutyPct, 50);
+        const duty = Math.max(0, Math.min(100, pyNum(node.params.dutyPct, 50)));
         body.push(`    pwm_ch_${v}.pulse_width_percent(${duty} if bool(${trigIn}) else 0)`);
         break;
       }
@@ -1849,7 +1898,35 @@ export function compileFlowGraphToMicroPython(
       case 'decision_logic': {
         const detIn = resolveInput(node.id, 'detections', '[]');
         const btnIn = resolveInput(node.id, 'button', 'False');
-        const condRaw = String(node.params.condition || 'len(detections) > 0').replace(/\r?\n/g, ' ');
+        const rawCondText = String(node.params.condition ?? '').trim();
+        const isSafeCond = (() => {
+          if (!rawCondText || /[\r\n;#\\]/.test(rawCondText)) return false;
+          if (/[^\x20-\x7E]/.test(rawCondText)) return false;
+          if (/\b(import|exec|eval|open|__import__|lambda|def|class|del|raise|yield)\b/.test(rawCondText)) return false;
+          let depthParen = 0;
+          let depthBracket = 0;
+          let inQuote: string | null = null;
+          for (let i = 0; i < rawCondText.length; i++) {
+            const ch = rawCondText[i];
+            if (inQuote) {
+              if (ch === inQuote) inQuote = null;
+              continue;
+            }
+            if (ch === '"' || ch === "'") {
+              inQuote = ch;
+            } else if (ch === '(') depthParen++;
+            else if (ch === ')') {
+              depthParen--;
+              if (depthParen < 0) return false;
+            } else if (ch === '[') depthBracket++;
+            else if (ch === ']') {
+              depthBracket--;
+              if (depthBracket < 0) return false;
+            }
+          }
+          return !inQuote && depthParen === 0 && depthBracket === 0;
+        })();
+        const condRaw = isSafeCond ? rawCondText : 'len(detections) > 0';
         const minArea = Math.max(0, pyNum(node.params.minArea, 0));
         const sdOut = outVar(node.id, 'sd_log');
         const dispOut = outVar(node.id, 'display_out');

@@ -325,9 +325,9 @@ export default function App() {
       transferMs = 0
     ) => {
       const mainCanvas = mainCanvasRef.current;
-      if (!mainCanvas) return;
 
-      // Lazy create offscreen raw canvas for node previews & pixel analysis
+      // Lazy create offscreen raw canvas for node previews, ST7735 twin & pixel analysis
+      // even when the right-hand Video Stream panel is hidden or collapsed.
       if (!rawFrameCanvasRef.current) {
         rawFrameCanvasRef.current = document.createElement('canvas');
       }
@@ -365,22 +365,24 @@ export default function App() {
         ? detectColorBlobs(imageData, controlsRef.current.thresholdGain)
         : [];
 
-      // Render into main visible right-hand video canvas
-      if (mainCanvas.width !== width || mainCanvas.height !== height) {
-        mainCanvas.width = width;
-        mainCanvas.height = height;
-      }
-      const mainCtx = mainCanvas.getContext('2d');
-      if (mainCtx) {
-        mainCtx.drawImage(rawCanvas, 0, 0, width, height);
-        drawLiveOverlays(mainCtx, width, height, {
-          showColorTracking: controlsRef.current.showColorTracking,
-          showGrid: controlsRef.current.showGridOverlay,
-          showFpsOverlay: controlsRef.current.showFpsOverlay,
-          blobs,
-          fps,
-          frameCount,
-        });
+      // Render into main visible right-hand video canvas when mounted
+      if (mainCanvas) {
+        if (mainCanvas.width !== width || mainCanvas.height !== height) {
+          mainCanvas.width = width;
+          mainCanvas.height = height;
+        }
+        const mainCtx = mainCanvas.getContext('2d');
+        if (mainCtx) {
+          mainCtx.drawImage(rawCanvas, 0, 0, width, height);
+          drawLiveOverlays(mainCtx, width, height, {
+            showColorTracking: controlsRef.current.showColorTracking,
+            showGrid: controlsRef.current.showGridOverlay,
+            showFpsOverlay: controlsRef.current.showFpsOverlay,
+            blobs,
+            fps,
+            frameCount,
+          });
+        }
       }
 
       setHistogram(hist);
@@ -800,6 +802,8 @@ export default function App() {
     }
     const driver = serialDriverRef.current;
     if (connectionMode === 'openmv-vcp' && driver.isConnected()) {
+      const prevDeploying = controlsRef.current.isDeploying;
+      controlsRef.current.isDeploying = true;
       try {
         await driver.stopScript();
         await new Promise((r) => setTimeout(r, 60));
@@ -826,6 +830,8 @@ export default function App() {
         }
       } catch (err) {
         appendLog('system', `Script execution failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      } finally {
+        controlsRef.current.isDeploying = prevDeploying;
       }
     } else if (connectionMode === 'micropython-repl' && driver.isConnected()) {
       try {
@@ -1526,11 +1532,12 @@ export default function App() {
           : p
       )
     );
+    setCustomCode(null);
     appendLog('system', `Pin ${pinId} configured -> ${activeFunction}.`, 'info');
   };
 
   const handleAddNode = (template: NodeTemplate, x?: number, y?: number) => {
-    const id = `node_${template.type}_${Date.now().toString(36)}`;
+    const id = `node_${template.type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const newNode: FlowNode = {
       id,
       type: template.type,
@@ -1551,6 +1558,7 @@ export default function App() {
       peripheralResource: template.peripheralResource,
     };
     setNodes((prev) => [...prev, newNode]);
+    setCustomCode(null);
     setSelectedNodeId(id);
   };
 
@@ -1572,6 +1580,7 @@ export default function App() {
         return { ...n, params: nextParams, boundPins: nextBoundPins };
       })
     );
+    setCustomCode(null);
   };
 
   const handleApplyMappedCodeEdits = (edits: MappedBlockParamEdit[]) => {
@@ -1613,6 +1622,8 @@ export default function App() {
   const handleDeleteNode = (nodeId: string) => {
     setNodes((prev) => prev.filter((n) => n.id !== nodeId));
     setEdges((prev) => prev.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId));
+    setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
+    setCustomCode(null);
   };
 
   const handleAddEdge = (
@@ -1621,6 +1632,7 @@ export default function App() {
     targetNodeId: string,
     targetPortId: string
   ) => {
+    if (sourceNodeId === targetNodeId) return;
     setEdges((prev) => {
       const exists = prev.some(
         (e) =>
@@ -1633,7 +1645,7 @@ export default function App() {
       return [
         ...prev,
         {
-          id: `e_${Date.now().toString(36)}`,
+          id: `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
           sourceNodeId,
           sourcePortId,
           targetNodeId,
@@ -1641,10 +1653,12 @@ export default function App() {
         },
       ];
     });
+    setCustomCode(null);
   };
 
   const handleDeleteEdge = (edgeId: string) => {
     setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    setCustomCode(null);
   };
 
   // === Real STM32H743 Binary .tflite + labels.txt Flash Deployment ===
@@ -1905,9 +1919,7 @@ export default function App() {
       const { nodes: nextNodes, edges: nextEdges } = materializeProjectPreset(preset);
       setNodes(nextNodes);
       setEdges(nextEdges);
-      if (preset.pinOverrides && preset.pinOverrides.length > 0) {
-        setPins((prev) => applyPresetPinOverrides(prev, preset));
-      }
+      setPins(applyPresetPinOverrides(INITIAL_STM32H743_PINS, preset));
       setActivePresetId(preset.id);
       setSelectedNodeId(null);
       setCustomCode(null);
@@ -1977,9 +1989,21 @@ export default function App() {
             return { ok: false, message: `Node ID "${action.nodeId}" tidak ditemukan pada canvas saat ini.` };
           }
           setNodes((prev) =>
-            prev.map((n) =>
-              n.id === action.nodeId ? { ...n, params: { ...n.params, ...action.params } } : n
-            )
+            prev.map((n) => {
+              if (n.id !== action.nodeId) return n;
+              let nextParams = { ...n.params };
+              let nextBoundPins = n.boundPins;
+              for (const [k, v] of Object.entries(action.params)) {
+                const synced = resolveSyncedNodeUpdates(n.type, k, v);
+                nextParams = {
+                  ...nextParams,
+                  ...(synced.extraParams ?? {}),
+                  [k]: v,
+                };
+                if (synced.boundPins) nextBoundPins = synced.boundPins;
+              }
+              return { ...n, params: nextParams, boundPins: nextBoundPins };
+            })
           );
           setCustomCode(null);
           setSelectedNodeId(action.nodeId);
@@ -2056,6 +2080,12 @@ export default function App() {
         }
 
         case 'flash_deploy_main_py': {
+          if (codeValidation.hasUnmappedErrors) {
+            return {
+              ok: false,
+              message: `Deploy diblokir: custom code tidak disupport karena tidak ada implementasi block-nya (baris ${codeValidation.errorLineNumbers.join(', ')}). Klik "Resync 1:1" di Code Editor.`,
+            };
+          }
           if (!isHwReady) {
             return {
               ok: false,
@@ -2099,6 +2129,12 @@ export default function App() {
         }
 
         case 'run_script': {
+          if (codeValidation.hasUnmappedErrors) {
+            return {
+              ok: false,
+              message: `Run diblokir: custom code tidak disupport karena tidak ada implementasi block-nya (baris ${codeValidation.errorLineNumbers.join(', ')}). Klik "Resync 1:1" di Code Editor.`,
+            };
+          }
           if (!isHwReady) {
             return { ok: false, message: 'Tidak ada board STM32H743 terhubung.' };
           }
@@ -2210,6 +2246,7 @@ export default function App() {
       logs,
       latestReplLine,
       activeCode,
+      codeValidation,
       appendLog,
     ]
   );
@@ -2224,6 +2261,7 @@ export default function App() {
         onSaveProject={handleSaveProject}
         onDeployMainPy={handleDeployMainPy}
         isDeploying={isDeploying}
+        hasCodeErrors={codeValidation.hasUnmappedErrors}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
         onExportPython={handleExportPython}
@@ -2264,17 +2302,22 @@ export default function App() {
         <PinoutPanel
           pins={pins}
           onUpdatePin={handleUpdatePin}
-          onResetPins={() => setPins(INITIAL_STM32H743_PINS)}
+          onResetPins={() => {
+            setPins(INITIAL_STM32H743_PINS);
+            setCustomCode(null);
+          }}
           highlightedResource={highlightedResource}
           onSelectResource={setHighlightedResource}
           activeResources={activeResources}
           softwareModules={softwareModules}
-          onAddSoftwareModule={(mod) =>
-            setSoftwareModules((prev) => (prev.includes(mod) ? prev : [...prev, mod]))
-          }
-          onRemoveSoftwareModule={(mod) =>
-            setSoftwareModules((prev) => prev.filter((m) => m !== mod))
-          }
+          onAddSoftwareModule={(mod) => {
+            setSoftwareModules((prev) => (prev.includes(mod) ? prev : [...prev, mod]));
+            setCustomCode(null);
+          }}
+          onRemoveSoftwareModule={(mod) => {
+            setSoftwareModules((prev) => prev.filter((m) => m !== mod));
+            setCustomCode(null);
+          }}
           connectionMode={connectionMode}
           deviceInfo={deviceInfo}
           nodes={nodes}

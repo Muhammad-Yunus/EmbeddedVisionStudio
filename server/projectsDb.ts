@@ -101,41 +101,222 @@ function generateProjectId(): string {
   return `prj_${crypto.randomBytes(6).toString('hex')}`;
 }
 
+const VALID_PIN_CATEGORIES = new Set([
+  'gpio',
+  'comm',
+  'analog',
+  'system',
+  'power',
+  'ground',
+  'unassigned',
+]);
+
+const VALID_NODE_THEMES = new Set([
+  'peach',
+  'sky',
+  'periwinkle',
+  'lavender',
+  'mint',
+  'butter',
+  'cyan',
+]);
+
+const PY_IDENT_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
 function normalizePins(rawPins: unknown): Stm32PinConfig[] {
   if (!Array.isArray(rawPins) || rawPins.length === 0) {
     return INITIAL_STM32H743_PINS;
   }
-  const defaultById = new Map(INITIAL_STM32H743_PINS.map((p) => [p.id, p]));
-  return (rawPins as Stm32PinConfig[]).slice(0, 128).map((sp) => {
-    const def = defaultById.get(sp.id);
-    if (!def) return sp;
-    let fn = typeof sp.activeFunction === 'string' ? sp.activeFunction : def.activeFunction;
-    if (sp.id === 'PD15' && fn === 'PWM_CH4') fn = 'TIM4_CH4';
-    if (sp.id === 'PB13' && fn === 'PWM_CH1') fn = 'TIM1_CH1N';
+  const overridesById = new Map<string, Partial<Stm32PinConfig>>();
+  for (const raw of rawPins.slice(0, 128)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const sp = raw as Partial<Stm32PinConfig>;
+    if (typeof sp.id !== 'string' || !sp.id.trim()) continue;
+    overridesById.set(sp.id.trim(), sp);
+  }
+  if (overridesById.size === 0) {
+    return INITIAL_STM32H743_PINS;
+  }
+  return INITIAL_STM32H743_PINS.map((def) => {
+    const sp = overridesById.get(def.id);
+    if (!sp) return def;
+    let fn = typeof sp.activeFunction === 'string' && sp.activeFunction.trim() ? sp.activeFunction.trim().slice(0, 64) : def.activeFunction;
+    if (def.id === 'PD15' && fn === 'PWM_CH4') fn = 'TIM4_CH4';
+    if (def.id === 'PB13' && fn === 'PWM_CH1') fn = 'TIM1_CH1N';
+    const category =
+      typeof sp.category === 'string' && VALID_PIN_CATEGORIES.has(sp.category)
+        ? (sp.category as Stm32PinConfig['category'])
+        : def.category;
     return {
       ...def,
       activeFunction: fn,
-      category: sp.category ?? def.category,
-      peripheralGroup: sp.peripheralGroup ?? def.peripheralGroup,
-      calloutVisible: sp.calloutVisible ?? def.calloutVisible,
+      category,
+      peripheralGroup:
+        typeof sp.peripheralGroup === 'string' ? sp.peripheralGroup : def.peripheralGroup,
+      calloutVisible:
+        typeof sp.calloutVisible === 'boolean' ? sp.calloutVisible : def.calloutVisible,
     };
   });
 }
 
+function sanitizePorts(rawPorts: unknown): FlowNode['inputs'] {
+  if (!Array.isArray(rawPorts)) return [];
+  const out: FlowNode['inputs'] = [];
+  for (const p of rawPorts.slice(0, 16)) {
+    if (!p || typeof p !== 'object') continue;
+    const obj = p as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 48) : '';
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 48) : id;
+    const dataType = typeof obj.dataType === 'string' ? obj.dataType.trim().slice(0, 32) : 'any';
+    if (!id) continue;
+    out.push({
+      id,
+      label: label || id,
+      dataType: dataType as FlowNode['inputs'][number]['dataType'],
+    });
+  }
+  return out;
+}
+
+function sanitizeParams(rawParams: unknown): Record<string, string | number | boolean> {
+  if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return {};
+  const clean: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(rawParams as Record<string, unknown>).slice(0, 64)) {
+    const key = k.trim().slice(0, 64);
+    if (!key) continue;
+    if (typeof v === 'boolean') {
+      clean[key] = v;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      clean[key] = v;
+    } else if (typeof v === 'string') {
+      clean[key] = v.slice(0, 500);
+    }
+  }
+  return clean;
+}
+
+const VALID_NODE_CATEGORIES = new Set<FlowNode['category']>([
+  'SOURCES',
+  'AI & DEEP LEARNING',
+  'TRACKING & ANALYTICS',
+  'IMAGE PROCESSING',
+  'DISPLAY & OSD',
+  'PERIPHERALS & COMM',
+  'GPIO & HARDWARE',
+  'LOGIC & CONTROL',
+]);
+
+const VALID_PERIPHERAL_RESOURCES = new Set<NonNullable<FlowNode['peripheralResource']>>([
+  'Camera',
+  'TFT',
+  'SD',
+  'PWM',
+  'I2C',
+  'SPI',
+  'UART',
+  'ADC',
+]);
+
+const VALID_PREVIEW_STAGES = new Set<NonNullable<FlowNode['previewStage']>>([
+  'raw',
+  'preprocess',
+  'detect',
+  'display',
+  'storage',
+]);
+
 function sanitizeNodes(rawNodes: unknown): FlowNode[] {
   if (!Array.isArray(rawNodes)) return [];
-  return (rawNodes as FlowNode[]).slice(0, 200);
+  const seenIds = new Set<string>();
+  const clean: FlowNode[] = [];
+  for (const raw of rawNodes.slice(0, 200)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    const type = typeof obj.type === 'string' ? obj.type.trim().slice(0, 64) : '';
+    if (!id || !type || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const themeRaw = typeof obj.theme === 'string' ? obj.theme : 'sky';
+    const theme = (VALID_NODE_THEMES.has(themeRaw) ? themeRaw : 'sky') as FlowNode['theme'];
+    const catRaw = typeof obj.category === 'string' ? obj.category.trim() : '';
+    const category: FlowNode['category'] = VALID_NODE_CATEGORIES.has(catRaw as FlowNode['category'])
+      ? (catRaw as FlowNode['category'])
+      : 'IMAGE PROCESSING';
+    const x = typeof obj.x === 'number' && Number.isFinite(obj.x) ? obj.x : 40;
+    const y = typeof obj.y === 'number' && Number.isFinite(obj.y) ? obj.y : 40;
+    const width =
+      typeof obj.width === 'number' && Number.isFinite(obj.width)
+        ? Math.max(180, Math.min(420, obj.width))
+        : 224;
+    const node: FlowNode = {
+      id,
+      type: type as FlowNode['type'],
+      title:
+        typeof obj.title === 'string' && obj.title.trim()
+          ? obj.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 96)
+          : type,
+      subtitle:
+        typeof obj.subtitle === 'string'
+          ? obj.subtitle.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+          : '',
+      category,
+      theme,
+      x,
+      y,
+      width,
+      inputs: sanitizePorts(obj.inputs),
+      outputs: sanitizePorts(obj.outputs),
+      params: sanitizeParams(obj.params),
+    };
+    if (typeof obj.hasPreview === 'boolean') node.hasPreview = obj.hasPreview;
+    if (typeof obj.previewEnabled === 'boolean') node.previewEnabled = obj.previewEnabled;
+    if (
+      typeof obj.previewStage === 'string' &&
+      VALID_PREVIEW_STAGES.has(obj.previewStage as NonNullable<FlowNode['previewStage']>)
+    ) {
+      node.previewStage = obj.previewStage as FlowNode['previewStage'];
+    }
+    if (
+      typeof obj.peripheralResource === 'string' &&
+      VALID_PERIPHERAL_RESOURCES.has(obj.peripheralResource.trim() as NonNullable<FlowNode['peripheralResource']>)
+    ) {
+      node.peripheralResource = obj.peripheralResource.trim() as FlowNode['peripheralResource'];
+    }
+    if (Array.isArray(obj.boundPins)) {
+      node.boundPins = obj.boundPins
+        .filter((bp): bp is string => typeof bp === 'string' && /^P[A-K]\d{1,2}$/i.test(bp.trim()))
+        .map((bp) => bp.trim().toUpperCase())
+        .slice(0, 16);
+    }
+    clean.push(node);
+  }
+  return clean;
 }
 
 function sanitizeEdges(rawEdges: unknown): FlowEdge[] {
   if (!Array.isArray(rawEdges)) return [];
-  return (rawEdges as FlowEdge[]).slice(0, 400);
+  const seenIds = new Set<string>();
+  const clean: FlowEdge[] = [];
+  for (const raw of rawEdges.slice(0, 400)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 96) : '';
+    const sourceNodeId = typeof obj.sourceNodeId === 'string' ? obj.sourceNodeId.trim().slice(0, 80) : '';
+    const sourcePortId = typeof obj.sourcePortId === 'string' ? obj.sourcePortId.trim().slice(0, 48) : '';
+    const targetNodeId = typeof obj.targetNodeId === 'string' ? obj.targetNodeId.trim().slice(0, 80) : '';
+    const targetPortId = typeof obj.targetPortId === 'string' ? obj.targetPortId.trim().slice(0, 48) : '';
+    if (!id || !sourceNodeId || !sourcePortId || !targetNodeId || !targetPortId) continue;
+    if (sourceNodeId === targetNodeId || seenIds.has(id)) continue;
+    seenIds.add(id);
+    clean.push({ id, sourceNodeId, sourcePortId, targetNodeId, targetPortId });
+  }
+  return clean;
 }
 
 function sanitizeSoftwareModules(rawMods: unknown): string[] {
   if (!Array.isArray(rawMods)) return [...DEFAULT_SOFTWARE_MODULES];
   const clean = rawMods
-    .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+    .filter((m): m is string => typeof m === 'string' && PY_IDENT_REGEX.test(m.trim()))
     .map((m) => m.trim().slice(0, 48))
     .slice(0, 64);
   return clean.length > 0 ? Array.from(new Set(clean)) : [...DEFAULT_SOFTWARE_MODULES];

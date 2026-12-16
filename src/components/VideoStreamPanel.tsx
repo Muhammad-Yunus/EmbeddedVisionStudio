@@ -284,7 +284,7 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
               <button
                 type="button"
                 onClick={onToggleRecording}
-                disabled={!isConnected}
+                disabled={!isConnected || (!isRecording && frameStats.frameCount === 0)}
                 title={isRecording ? 'Stop Recording WebM Video' : 'Record Live USB Video (.webm)'}
                 className={`h-7 px-2.5 rounded-md border flex items-center justify-center gap-1 transition-colors disabled:opacity-45 ${
                   isRecording

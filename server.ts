@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
@@ -452,29 +452,35 @@ function sanitizeAiActions(rawActions: unknown): AiStudioAction[] {
 // ============================================================================
 
 function buildSystemInstruction(ctx: StudioLiveContext | undefined): string {
+  const safeNodes = Array.isArray(ctx?.nodes) ? ctx.nodes : [];
+  const safeEdges = Array.isArray(ctx?.edges) ? ctx.edges : [];
+  const safeProblems = Array.isArray(ctx?.problems) ? ctx.problems : [];
+  const safePins = Array.isArray(ctx?.activePins) ? ctx.activePins : [];
+  const safeLogs = Array.isArray(ctx?.recentLogs) ? ctx.recentLogs : [];
+  const safeCode = typeof ctx?.generatedCode === 'string' ? ctx.generatedCode : '';
   const liveSnapshot = ctx
     ? `
 LIVE STUDIO & HARDWARE STATE (REAL-TIME SNAPSHOT):
-- Active Workspace View: ${ctx.viewMode}
-- USB Connection Mode: ${ctx.connectionMode} (Baud: ${ctx.baudRate})
-- Connected Hardware Info: port="${ctx.deviceInfo.portLabel}", arch="${ctx.deviceInfo.architecture}", firmware="${ctx.deviceInfo.firmwareVersion}", sensor="${ctx.deviceInfo.sensorName}", scriptRunning=${ctx.deviceInfo.scriptRunning}
-- Live Framebuffer Stream: ${ctx.frameStats.width}x${ctx.frameStats.height} ${ctx.frameStats.pixelFormat} @ ${ctx.frameStats.fps} FPS (${ctx.frameStats.frameCount} frames)
-- Latest REPL / Serial Line: ${ctx.latestReplLine}
-- Current Flow Graph (${ctx.nodes.length} nodes, ${ctx.edges.length} edges, valid=${ctx.isGraphValid}):
-  Nodes: ${JSON.stringify(ctx.nodes)}
-  Edges: ${JSON.stringify(ctx.edges)}
-- Compiler Problems (${ctx.problems.length}): ${JSON.stringify(ctx.problems)}
-- Active STM32H743 Pinout Assignments (${ctx.activePins.length} pins):
-  ${ctx.activePins
-    .map((p) => `${p.id}=${p.activeFunction}${p.liveValue ? `[live:${p.liveValue}]` : ''}`)
+- Active Workspace View: ${ctx.viewMode ?? 'graph'}
+- USB Connection Mode: ${ctx.connectionMode ?? 'disconnected'} (Baud: ${ctx.baudRate ?? 115200})
+- Connected Hardware Info: port="${ctx.deviceInfo?.portLabel ?? 'Disconnected'}", arch="${ctx.deviceInfo?.architecture ?? 'STM32H743'}", firmware="${ctx.deviceInfo?.firmwareVersion ?? 'unknown'}", sensor="${ctx.deviceInfo?.sensorName ?? 'unknown'}", scriptRunning=${Boolean(ctx.deviceInfo?.scriptRunning)}
+- Live Framebuffer Stream: ${ctx.frameStats?.width ?? 0}x${ctx.frameStats?.height ?? 0} ${ctx.frameStats?.pixelFormat ?? 'RGB565'} @ ${ctx.frameStats?.fps ?? 0} FPS (${ctx.frameStats?.frameCount ?? 0} frames)
+- Latest REPL / Serial Line: ${ctx.latestReplLine ?? ''}
+- Current Flow Graph (${safeNodes.length} nodes, ${safeEdges.length} edges, valid=${Boolean(ctx.isGraphValid)}):
+  Nodes: ${JSON.stringify(safeNodes)}
+  Edges: ${JSON.stringify(safeEdges)}
+- Compiler Problems (${safeProblems.length}): ${JSON.stringify(safeProblems)}
+- Active STM32H743 Pinout Assignments (${safePins.length} pins):
+  ${safePins
+    .map((p) => `${p?.id ?? '?'}=${p?.activeFunction ?? 'Unassigned'}${p?.liveValue ? `[live:${p.liveValue}]` : ''}`)
     .join(', ')}
-- Recent Serial Monitor & System Logs (last ${ctx.recentLogs.length} lines):
-  ${ctx.recentLogs
-    .map((l) => `[${l.timestamp}][${l.channel}${l.direction ? ':' + l.direction : ''}] ${l.text}`)
+- Recent Serial Monitor & System Logs (last ${safeLogs.length} lines):
+  ${safeLogs
+    .map((l) => `[${l?.timestamp ?? ''}][${l?.channel ?? 'system'}${l?.direction ? ':' + l.direction : ''}] ${l?.text ?? ''}`)
     .join('\n  ')}
 - Current Compiled 1:1 MicroPython main.py (excerpt):
 \`\`\`python
-${ctx.generatedCode.slice(0, 4500)}
+${safeCode.slice(0, 4500)}
 \`\`\`
 `.trim()
     : 'LIVE STUDIO STATE: Unavailable.';
@@ -540,6 +546,28 @@ async function startServer() {
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const errObj = err as { type?: string; status?: number; message?: string };
+    if (req.path.startsWith('/api')) {
+      if (errObj.type === 'entity.too.large' || errObj.status === 413) {
+        res.status(413).json({ error: 'Request payload too large (limit 2MB).' });
+        return;
+      }
+      if (errObj.type === 'entity.parse.failed' || errObj.status === 400 || err instanceof SyntaxError) {
+        res.status(400).json({ error: 'Malformed JSON request body.' });
+        return;
+      }
+      res.status(errObj.status && errObj.status >= 400 ? errObj.status : 500).json({
+        error: errObj.message || 'Internal API error.',
+      });
+      return;
+    }
+    next(err);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const dbStats = getDatabaseStats();
@@ -827,9 +855,13 @@ async function startServer() {
       try {
         parsed = JSON.parse(rawText);
       } catch {
-        // Fallback if the model wrapped JSON in markdown fences
+        // Fallback if the model wrapped JSON in markdown fences or returned plain text
         const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-        parsed = JSON.parse(cleaned);
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch {
+          parsed = { reply: rawText, actions: [] };
+        }
       }
 
       const reply =
@@ -857,6 +889,11 @@ async function startServer() {
           : `Permintaan AI Assistant gagal: ${msg}`,
       });
     }
+  });
+
+  // Ensure any unknown /api/* route always returns JSON 404 instead of SPA HTML
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

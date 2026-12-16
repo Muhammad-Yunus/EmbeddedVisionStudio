@@ -37,12 +37,12 @@ const QUICK_STARTER_PROMPTS = [
   {
     label: 'FOMO + Tracker + Counting Line',
     prompt:
-      'Desain pipeline OpenMV 4.4.1 lengkap untuk Object Detection (FOMO) + Multi-Object Tracker + Counting Line + ST7789 Display + USB VCP Telemetry + PWM Buzzer saat objek melintasi garis.',
+      'Desain pipeline OpenMV 4.4.1 lengkap untuk Object Detection (FOMO) + Multi-Object Tracker + Counting Line + ST7735 Display + USB VCP Telemetry + PWM Buzzer saat objek melintasi garis.',
   },
   {
     label: 'Face Detection + LBP Recognition',
     prompt:
-      'Buatkan flow pipeline Face Detection (Haar) -> Face Recognition (LBP) -> OSD Annotator -> ST7789 Display & USB VCP untuk WeAct STM32H743 (pastikan pixformat optimal).',
+      'Buatkan flow pipeline Face Detection (Haar) -> Face Recognition (LBP) -> OSD Annotator -> ST7735 Display & USB VCP untuk WeAct STM32H743 (pastikan pixformat optimal).',
   },
   {
     label: 'Audit Graph & Pin STM32H743',

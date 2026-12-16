@@ -272,6 +272,15 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
     return layoutNonCrossingCallouts(raw, 17, pcbY + 24, pcbY + pcbH - 18);
   }, [pins, selectedPinId, padStartY, padSpacing, pcbY, pcbH]);
 
+  useEffect(() => {
+    if (!showPhotoModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPhotoModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPhotoModal]);
+
   const isPinHighlighted = (pin: Stm32PinConfig) => {
     if (selectedPinId === pin.id || hoveredPinId === pin.id) return true;
     if (highlightedResource && pin.peripheralGroup === highlightedResource) return true;
@@ -1146,9 +1155,13 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                         <button
                           type="button"
                           disabled={!isHardwareConnected || isIoBusy}
-                          onClick={() =>
-                            onWritePwm(selectedPin.portName, timerNum, channelNum, pwmFreqInput, pwmDutyInput)
-                          }
+                          onClick={() => {
+                            const safeFreq = Math.max(10, Math.min(100000, Math.round(Number(pwmFreqInput) || 2400)));
+                            const safeDuty = Math.max(0, Math.min(100, Math.round(Number(pwmDutyInput) || 0)));
+                            setPwmFreqInput(safeFreq);
+                            setPwmDutyInput(safeDuty);
+                            onWritePwm(selectedPin.portName, timerNum, channelNum, safeFreq, safeDuty);
+                          }}
                           title={`Drive TIM${timerNum} CH${channelNum} PWM on ${selectedPin.portName}`}
                           className="flex-1 py-1 px-1.5 rounded bg-[#2B2B2E] hover:bg-[#1F2328] disabled:opacity-45 text-white font-mono text-[9.5px] font-medium whitespace-nowrap"
                         >

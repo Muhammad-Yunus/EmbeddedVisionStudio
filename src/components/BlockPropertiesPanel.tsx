@@ -134,7 +134,7 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
     );
   }
 
-  const badge = THEME_BADGE_STYLES[node.theme];
+  const badge = THEME_BADGE_STYLES[node.theme] ?? THEME_BADGE_STYLES.sky;
   const paramEntries = Object.entries(node.params);
 
   const toggleCustomMode = (key: string) => {

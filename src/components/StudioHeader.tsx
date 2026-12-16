@@ -38,6 +38,7 @@ interface StudioHeaderProps {
   onSaveProject: () => void;
   onDeployMainPy: (rebootAfterDeploy: boolean) => void;
   isDeploying: boolean;
+  hasCodeErrors?: boolean;
   onExportJson: () => void;
   onImportJson: (file: File) => void;
   onExportPython: () => void;
@@ -73,6 +74,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   onSaveProject,
   onDeployMainPy,
   isDeploying,
+  hasCodeErrors = false,
   onExportJson,
   onImportJson,
   onExportPython,
@@ -253,7 +255,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     onDeployMainPy(true);
                     setOpenMenu(null);
                   }}
-                  disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                  disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#FBF9F1] disabled:opacity-45 flex items-center gap-2 font-medium text-[#1F2328]"
                 >
                   <Rocket className="w-3.5 h-3.5 text-[#C99616]" />
@@ -345,12 +347,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   <br />
                   DVP Camera: 24-pin DCMI
                   <br />
-                  Display: 0.96&quot; ST7789 SPI
+                  Display: 0.96&quot; ST7735 SPI4 (160×80)
                 </div>
                 <div className="pt-1 border-t border-[#ECE7DC] space-y-1">
                   <button
                     type="button"
-                    disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                    disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
                     onClick={() => {
                       onDeployMainPy(false);
                       setOpenMenu(null);
@@ -361,7 +363,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!(connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl') || isDeploying}
+                    disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
                     onClick={() => {
                       onDeployMainPy(true);
                       setOpenMenu(null);
@@ -372,7 +374,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!isConnected}
+                    disabled={!isHardwareConnected}
                     onClick={() => {
                       onSysResetBoard();
                       setOpenMenu(null);
@@ -596,11 +598,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={() => onDeployMainPy(false)}
-              disabled={!isHardwareConnected || isDeploying}
+              disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
               title={
-                isHardwareConnected
-                  ? 'Write & verify main.py on STM32H743 flash (CRC32 + os.sync) and start live execution'
-                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
+                hasCodeErrors
+                  ? 'Deploy diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
+                  : isHardwareConnected
+                    ? 'Write & verify main.py on STM32H743 flash (CRC32 + os.sync) and start live execution'
+                    : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
               }
               className="h-[32px] pl-3 pr-2 rounded-l-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
@@ -610,17 +614,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'deploy' ? null : 'deploy')}
-              disabled={!isHardwareConnected || isDeploying}
+              disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
               title={
-                isHardwareConnected
-                  ? 'Deploy options (Live Run vs Software Reset Standalone)'
-                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
+                hasCodeErrors
+                  ? 'Deploy diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
+                  : isHardwareConnected
+                    ? 'Deploy options (Live Run vs Software Reset Standalone)'
+                    : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
               }
               className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
             >
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
-            {openMenu === 'deploy' && isHardwareConnected && (
+            {openMenu === 'deploy' && isHardwareConnected && !hasCodeErrors && (
               <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[11.5px] z-50">
                 <button
                   type="button"
@@ -665,11 +671,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={onRunScript}
-              disabled={!isHardwareConnected || isDeploying}
+              disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
               title={
-                isHardwareConnected
-                  ? 'Run generated MicroPython script on connected STM32H743'
-                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL first'
+                hasCodeErrors
+                  ? 'Run diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
+                  : isHardwareConnected
+                    ? 'Run generated MicroPython script on connected STM32H743'
+                    : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL first'
               }
               className="h-[32px] px-2 rounded-lg hover:bg-black/10 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-[#1F2328] text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >

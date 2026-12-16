@@ -233,7 +233,14 @@ export async function deployBinaryFileHardware(
   data: Uint8Array,
   onProgress?: (pct: number) => void
 ): Promise<BinaryDeployResult> {
-  const safePath = remotePath.replace(/[^a-zA-Z0-9/._-]/g, '') || 'trained.tflite';
+  const cleanedSegments = remotePath
+    .replace(/[^a-zA-Z0-9/._-]/g, '')
+    .split('/')
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  const safePath =
+    cleanedSegments.length > 0
+      ? `${remotePath.trim().startsWith('/') ? '/' : ''}${cleanedSegments.join('/')}`
+      : 'trained.tflite';
   const chunkSize = 1536;
   const totalChunks = Math.max(1, Math.ceil(data.length / chunkSize));
   let written = 0;

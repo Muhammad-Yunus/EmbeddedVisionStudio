@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -74,6 +74,22 @@ export const ProjectListModal: React.FC<ProjectListModalProps> = ({
         p.board.toLowerCase().includes(q)
     );
   }, [projects, search]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCreateMode(null);
+      setEditingId(null);
+      setConfirmDeleteId(null);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 

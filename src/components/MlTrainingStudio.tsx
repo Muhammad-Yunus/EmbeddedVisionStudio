@@ -328,9 +328,16 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     };
   }, []);
 
+  const isMountedRef = useRef(true);
+  const trainingRunIdRef = useRef(0);
+
   // Cleanup camera streams & GPU tensors on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      stopTrainRef.current = true;
+      trainingRunIdRef.current += 1;
       webcamStreamRef.current?.getTracks().forEach((t) => t.stop());
       testStreamRef.current?.getTracks().forEach((t) => t.stop());
       if (burstTimerRef.current) window.clearInterval(burstTimerRef.current);
@@ -460,21 +467,34 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       if (!files || files.length === 0) return;
       for (const file of Array.from(files)) {
         if (!file.type.startsWith('image/')) continue;
-        const dataUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.readAsDataURL(file);
-        });
-        const img = await loadImageElement(dataUrl);
-        addCapturedSample(dataUrl, img.naturalWidth, img.naturalHeight, 'upload', targetClassId);
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error ?? new Error('File read error'));
+            reader.readAsDataURL(file);
+          });
+          const img = await loadImageElement(dataUrl);
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            addCapturedSample(dataUrl, img.naturalWidth, img.naturalHeight, 'upload', targetClassId);
+          }
+        } catch (err) {
+          onLog(
+            'system',
+            `Skipped unreadable image "${file.name}": ${err instanceof Error ? err.message : String(err)}`,
+            'error'
+          );
+        }
       }
     },
-    [addCapturedSample]
+    [addCapturedSample, onLog]
   );
 
   // Switch ML Task cleanly
   const handleSwitchTask = (nextTask: MlTaskType) => {
     if (nextTask === task) return;
+    stopTrainRef.current = true;
+    trainingRunIdRef.current += 1;
     stopDatasetWebcam();
     setTask(nextTask);
     setStep('dataset');
@@ -487,6 +507,14 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     if (trainedModelRef.current) {
       trainedModelRef.current.dispose();
       trainedModelRef.current = null;
+    }
+    if (xValTensorRef.current) {
+      xValTensorRef.current.dispose();
+      xValTensorRef.current = null;
+    }
+    if (xCalibTensorRef.current) {
+      xCalibTensorRef.current.dispose();
+      xCalibTensorRef.current = null;
     }
     setOptConfig((prev) => ({
       ...prev,
@@ -702,7 +730,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           ctx.fillText(`${idx}:${preset.keypoints[idx] ?? ''}`, px + 8, py + 3);
         }
       }
-    });
+    }).catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -881,6 +909,8 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       'info'
     );
 
+    const runId = ++trainingRunIdRef.current;
+
     try {
       const result = await trainRealModel({
         task,
@@ -889,9 +919,17 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         impulse,
         stopSignalRef: stopTrainRef,
         onEpoch: (metric) => {
-          setEpochHistory((prev) => [...prev, metric]);
+          if (isMountedRef.current && trainingRunIdRef.current === runId) {
+            setEpochHistory((prev) => [...prev, metric]);
+          }
         },
       });
+      if (!isMountedRef.current || trainingRunIdRef.current !== runId) {
+        result.model.dispose();
+        result.xVal.dispose();
+        result.xCalib.dispose();
+        return;
+      }
       trainedModelRef.current = result.model;
       xValTensorRef.current = result.xVal;
       xCalibTensorRef.current = result.xCalib;
@@ -904,11 +942,14 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         'info'
       );
     } catch (err) {
+      if (!isMountedRef.current || trainingRunIdRef.current !== runId) return;
       const msg = err instanceof Error ? err.message : String(err);
       setTrainError(msg);
       onLog('system', `Training failed: ${msg}`, 'error');
     } finally {
-      setIsTraining(false);
+      if (isMountedRef.current && trainingRunIdRef.current === runId) {
+        setIsTraining(false);
+      }
     }
   };
 
@@ -1124,7 +1165,11 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       } else if (testSource === 'openmv' && liveFrameCanvas && connectionMode !== 'disconnected' && frameVersion > 0) {
         sourceEl = liveFrameCanvas;
       } else if (testSource === 'upload' && testUploadedUrl) {
-        sourceEl = await loadImageElement(testUploadedUrl);
+        try {
+          sourceEl = await loadImageElement(testUploadedUrl);
+        } catch {
+          sourceEl = null;
+        }
       }
 
       if (sourceEl) {
@@ -1359,6 +1404,13 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                         setIsBurstRecording(false);
                       }}
                       onPointerLeave={() => {
+                        if (burstTimerRef.current) {
+                          window.clearInterval(burstTimerRef.current);
+                          burstTimerRef.current = null;
+                        }
+                        setIsBurstRecording(false);
+                      }}
+                      onPointerCancel={() => {
                         if (burstTimerRef.current) {
                           window.clearInterval(burstTimerRef.current);
                           burstTimerRef.current = null;
@@ -1786,6 +1838,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                       onPointerMove={handleAnnotatorPointerMove}
                       onPointerUp={handleAnnotatorPointerUp}
                       onPointerLeave={handleAnnotatorPointerUp}
+                      onPointerCancel={handleAnnotatorPointerUp}
                       className="w-full max-h-[420px] object-contain cursor-crosshair select-none touch-none"
                     />
                   </div>

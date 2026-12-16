@@ -347,7 +347,10 @@ export function validateManualCodeAgainstGraph(
   nodes: FlowNode[],
   nodeLineRanges: Record<string, NodeCodeRange>
 ): ManualCodeValidationResult {
-  if (customCode === null || customCode === compiledCode) {
+  const normalizedCompiled = compiledCode.replace(/\r\n?/g, '\n');
+  const normalizedCustom = customCode === null ? null : customCode.replace(/\r\n?/g, '\n');
+
+  if (normalizedCustom === null || normalizedCustom === normalizedCompiled) {
     return {
       isModified: false,
       hasUnmappedErrors: false,
@@ -358,8 +361,8 @@ export function validateManualCodeAgainstGraph(
     };
   }
 
-  const compiledLines = compiledCode.split('\n');
-  const editedLines = customCode.split('\n');
+  const compiledLines = normalizedCompiled.split('\n');
+  const editedLines = normalizedCustom.split('\n');
   const nodeById = new Map<string, FlowNode>();
   nodes.forEach((n) => nodeById.set(n.id, n));
 

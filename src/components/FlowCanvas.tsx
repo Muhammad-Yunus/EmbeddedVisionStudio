@@ -229,7 +229,7 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
 
       if (hasUpstreamImage && hasLiveVideo && liveFrameCanvas) {
         ctx.save();
-        if (rot === 3) {
+        if (rot === 2 || rot === 3) {
           ctx.translate(padX + innerW, padY + innerH);
           ctx.scale(-1, -1);
           ctx.drawImage(liveFrameCanvas, 0, 0, innerW, innerH);
@@ -249,7 +249,7 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         customText
-          .split('\\n')
+          .split(/\\n|\r?\n/)
           .slice(0, 5)
           .forEach((line, idx) => {
             ctx.fillText(line, padX + textX * scaleX, padY + (textY + idx * 12) * scaleY);
@@ -615,6 +615,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     dragRef.current = null;
   };
 
+  const handleCanvasPointerCancel = () => {
+    dragRef.current = null;
+    setWireDraft(null);
+  };
+
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
@@ -651,6 +656,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}
+      onPointerCancel={handleCanvasPointerCancel}
       onWheel={handleWheel}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
@@ -812,7 +818,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
         {/* Nodes Layer */}
         {nodes.map((node) => {
-          const theme = THEME_STYLES[node.theme];
+          const theme = THEME_STYLES[node.theme] ?? THEME_STYLES.sky;
           const isSelected = selectedNodeId === node.id;
           const isDisplayNode = node.type === 'lcd_display';
           const canRenderImagePreview =

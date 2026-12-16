@@ -127,6 +127,8 @@ export class OpenMVSerialDriver {
   private mode: 'openmv-vcp' | 'micropython-repl' = 'openmv-vcp';
   private replTextBuffer = '';
   private replLineListeners: Set<(chunk: string) => void> = new Set();
+  private disconnectListener: (() => void) | null = null;
+  private disconnectListenerPort: SerialPort | null = null;
 
   public isConnected(): boolean {
     return this.port !== null && this.reader !== null && this.writer !== null && !this.isClosing;
@@ -256,9 +258,12 @@ export class OpenMVSerialDriver {
           : OpenMVSerialDriver.OPENMV_DBG_BAUD_SLOW
         : baudRate;
 
-    port.addEventListener('disconnect', () => {
+    const handlePortDisconnect = () => {
       this.disconnect().finally(() => onDisconnect?.());
-    });
+    };
+    this.disconnectListener = handlePortDisconnect;
+    this.disconnectListenerPort = port;
+    port.addEventListener('disconnect', handlePortDisconnect);
 
     await this.openPortInternal(port, effectiveBaud, mode, onReplData, onDisconnect);
 
@@ -431,6 +436,16 @@ export class OpenMVSerialDriver {
       // ignore
     }
     this.writer = null;
+
+    if (this.disconnectListenerPort && this.disconnectListener) {
+      try {
+        this.disconnectListenerPort.removeEventListener('disconnect', this.disconnectListener);
+      } catch {
+        // ignore
+      }
+    }
+    this.disconnectListenerPort = null;
+    this.disconnectListener = null;
 
     try {
       if (this.port) {
@@ -929,38 +944,61 @@ export class OpenMVSerialDriver {
       });
     }
 
-    // MicroPython REPL mode
-    return new Promise<T>((resolve, reject) => {
-      let acc = '';
-      const timer = setTimeout(() => {
-        this.replLineListeners.delete(listener);
-        reject(new Error('MicroPython REPL peripheral RPC timeout.'));
-      }, timeoutMs);
-
-      const listener = (chunk: string) => {
-        acc += chunk;
-        const idx = acc.lastIndexOf(marker);
-        if (idx >= 0) {
-          const line = acc.slice(idx + marker.length).split(/\r?\n/)[0].trim();
-          if (line.endsWith('}')) {
+    // MicroPython REPL mode (serialized through commandQueue to prevent listener cross-talk)
+    return this.enqueue(
+      () =>
+        new Promise<T>((resolve, reject) => {
+          let acc = '';
+          let settled = false;
+          const errMarker = '__OMV_IO_ERR__:';
+          const cleanup = () => {
             clearTimeout(timer);
             this.replLineListeners.delete(listener);
-            try {
-              resolve(JSON.parse(line) as T);
-            } catch (e) {
-              reject(e);
-            }
-          }
-        }
-      };
+          };
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('MicroPython REPL peripheral RPC timeout.'));
+          }, timeoutMs);
 
-      this.replLineListeners.add(listener);
-      this.execReplPasteScript(pythonScript).catch((err) => {
-        clearTimeout(timer);
-        this.replLineListeners.delete(listener);
-        reject(err);
-      });
-    });
+          const listener = (chunk: string) => {
+            if (settled) return;
+            acc += chunk;
+            const errIdx = acc.lastIndexOf(errMarker);
+            if (errIdx >= 0) {
+              const errLine = acc.slice(errIdx + errMarker.length).split(/\r?\n/)[0].trim();
+              if (errLine) {
+                settled = true;
+                cleanup();
+                reject(new Error(errLine));
+                return;
+              }
+            }
+            const idx = acc.lastIndexOf(marker);
+            if (idx >= 0) {
+              const line = acc.slice(idx + marker.length).split(/\r?\n/)[0].trim();
+              if (line.endsWith('}')) {
+                settled = true;
+                cleanup();
+                try {
+                  resolve(JSON.parse(line) as T);
+                } catch (e) {
+                  reject(e);
+                }
+              }
+            }
+          };
+
+          this.replLineListeners.add(listener);
+          this.execReplPasteScript(pythonScript).catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          });
+        })
+    );
   }
 
   public async getFirmwareVersion(): Promise<string> {
