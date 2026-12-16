@@ -115,6 +115,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   }, []);
 
   const isConnected = connectionMode !== 'disconnected';
+  const isHardwareConnected =
+    connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl';
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -594,9 +596,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={() => onDeployMainPy(false)}
-              disabled={isDeploying}
-              title="Write & verify main.py on STM32H743 flash (CRC32 + os.sync) and start live execution"
-              className="h-[32px] pl-3 pr-2 rounded-l-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              disabled={!isHardwareConnected || isDeploying}
+              title={
+                isHardwareConnected
+                  ? 'Write & verify main.py on STM32H743 flash (CRC32 + os.sync) and start live execution'
+                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
+              }
+              className="h-[32px] pl-3 pr-2 rounded-l-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Rocket className="w-3.5 h-3.5 text-[#F3CC38]" />
               <span>{isDeploying ? 'Flashing...' : 'Deploy'}</span>
@@ -604,13 +610,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'deploy' ? null : 'deploy')}
-              disabled={isDeploying}
-              title="Deploy options (Live Run vs Software Reset Standalone)"
-              className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-55 text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
+              disabled={!isHardwareConnected || isDeploying}
+              title={
+                isHardwareConnected
+                  ? 'Deploy options (Live Run vs Software Reset Standalone)'
+                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
+              }
+              className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
             >
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
-            {openMenu === 'deploy' && (
+            {openMenu === 'deploy' && isHardwareConnected && (
               <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[11.5px] z-50">
                 <button
                   type="button"
@@ -642,7 +652,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             )}
           </div>
 
-          {isScriptRunning ? (
+          {isScriptRunning && isHardwareConnected ? (
             <button
               type="button"
               onClick={onStopScript}
@@ -655,8 +665,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             <button
               type="button"
               onClick={onRunScript}
-              title="Run generated MicroPython script on connected STM32H743"
-              className="h-[32px] px-2 rounded-lg hover:bg-black/10 text-[#1F2328] text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              disabled={!isHardwareConnected || isDeploying}
+              title={
+                isHardwareConnected
+                  ? 'Run generated MicroPython script on connected STM32H743'
+                  : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL first'
+              }
+              className="h-[32px] px-2 rounded-lg hover:bg-black/10 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-[#1F2328] text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 stroke-[1.8]" />
               <span>Run</span>

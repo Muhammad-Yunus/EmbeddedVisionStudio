@@ -297,6 +297,7 @@ export function compileFlowGraphToMicroPython(
   let needsLineCrossHelper = false;
   let needsPoseEdges = false;
   let needsPinHelper = false;
+  let needsCanvasHelper = false;
   let hasBlockingFrameSource = false;
 
   for (const n of orderedNodes) {
@@ -355,11 +356,15 @@ export function compileFlowGraphToMicroPython(
         imports.add('image');
         needsPolyHelper = true;
         break;
-      case 'blob_detector':
       case 'optical_flow':
+      case 'motion_diff':
+        imports.add('image');
+        imports.add('sensor');
+        if (n.type === 'optical_flow') imports.add('math');
+        break;
+      case 'blob_detector':
       case 'keypoint_tracker':
       case 'template_matching':
-      case 'motion_diff':
       case 'image_preprocessor':
       case 'binary_threshold':
       case 'morphology_filter':
@@ -374,14 +379,20 @@ export function compileFlowGraphToMicroPython(
       case 'line_regression':
       case 'apriltag_detector':
       case 'code_scanner':
+        imports.add('image');
+        if (n.type === 'apriltag_detector') imports.add('math');
+        break;
       case 'osd_annotator':
         imports.add('image');
-        if (n.type === 'optical_flow' || n.type === 'apriltag_detector') imports.add('math');
+        imports.add('sensor');
+        needsCanvasHelper = true;
         break;
       case 'lcd_display':
         imports.add('image');
+        imports.add('sensor');
         imports.add('pyb');
         needsPinHelper = true;
+        needsCanvasHelper = true;
         break;
       case 'sd_card_storage':
       case 'sd_card_mount':
@@ -546,6 +557,16 @@ export function compileFlowGraphToMicroPython(
     lines.push('    return _p');
   }
 
+  if (needsCanvasHelper) {
+    lines.push('');
+    lines.push('# === OpenMV v4.4.1 Safe Offscreen RGB565 Canvas Allocator ===');
+    lines.push('def _alloc_rgb565_canvas(w, h):');
+    lines.push('    try:');
+    lines.push('        return sensor.alloc_extra_fb(w, h, sensor.RGB565)');
+    lines.push('    except Exception:');
+    lines.push('        return image.Image(w, h, sensor.RGB565)');
+  }
+
   // 5. Emit 1:1 Hardware & Model Initialization Blocks per Node
   lines.push('');
   lines.push('# === Peripheral & Model Initialization ===');
@@ -596,12 +617,20 @@ export function compileFlowGraphToMicroPython(
       }
       case 'video_reader': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`reader_${v} = image.ImageReader(${pyStr(node.params.path ?? '/sd/input.bin')})`);
+        initChunk.push('try:');
+        initChunk.push(`    reader_${v} = image.ImageReader(${pyStr(node.params.path ?? '/sd/input.bin')})`);
+        initChunk.push('except Exception as _e:');
+        initChunk.push(`    reader_${v} = None`);
+        initChunk.push(`    print("ImageReader open failed [${node.id}]:", _e)`);
         break;
       }
       case 'image_file_loader': {
         initChunk.push(`# @init ${node.id} (${node.title})`);
-        initChunk.push(`static_img_${v} = image.Image(${pyStr(node.params.path ?? '/sd/reference.pgm')}, copy_to_fb=${pyBool(node.params.copyToFb, true)})`);
+        initChunk.push('try:');
+        initChunk.push(`    static_img_${v} = image.Image(${pyStr(node.params.path ?? '/sd/reference.pgm')}, copy_to_fb=${pyBool(node.params.copyToFb, true)})`);
+        initChunk.push('except Exception as _e:');
+        initChunk.push(`    static_img_${v} = None`);
+        initChunk.push(`    print("Image file load failed [${node.id}]:", _e)`);
         break;
       }
       case 'tflite_inference':
@@ -638,9 +667,10 @@ export function compileFlowGraphToMicroPython(
       }
       case 'person_detector': {
         const builtin = String(node.params.builtinModel ?? 'person_detection');
-        initChunk.push(`# @init ${node.id} (${node.title})`);
+        initChunk.push(`# @init ${node.id} (${node.title} — OpenMV v4.4.1 tf.load_builtin_model returns (labels, net))`);
         initChunk.push('try:');
-        initChunk.push(`    net_${v}, labels_${v} = tf.load_builtin_model(${pyStr(builtin)})`);
+        initChunk.push(`    _bm_${v} = tf.load_builtin_model(${pyStr(builtin)})`);
+        initChunk.push(`    labels_${v}, net_${v} = (_bm_${v}[0], _bm_${v}[1]) if isinstance(_bm_${v}[0], list) else (_bm_${v}[1], _bm_${v}[0])`);
         initChunk.push('except Exception as _e:');
         initChunk.push(`    net_${v}, labels_${v} = None, ["unlabeled", "person", "no_person"]`);
         initChunk.push(`    print("Builtin model unavailable [${node.id}]:", _e)`);
@@ -651,7 +681,8 @@ export function compileFlowGraphToMicroPython(
         initChunk.push(`# @init ${node.id} (${node.title})`);
         if (engine === 'fomo_face_detection') {
           initChunk.push('try:');
-          initChunk.push(`    face_net_${v} = tf.load_builtin_model("fomo_face_detection")`);
+          initChunk.push(`    _fbm_${v} = tf.load_builtin_model("fomo_face_detection")`);
+          initChunk.push(`    _, face_net_${v} = (_fbm_${v}[0], _fbm_${v}[1]) if isinstance(_fbm_${v}[0], list) else (_fbm_${v}[1], _fbm_${v}[0])`);
           initChunk.push('except Exception as _e:');
           initChunk.push(`    face_net_${v} = None`);
           initChunk.push(`    print("FOMO face load error:", _e)`);
@@ -750,11 +781,19 @@ export function compileFlowGraphToMicroPython(
         initChunk.push(`except Exception:`);
         initChunk.push(`    try:`);
         initChunk.push(`        import lcd as _lcd_${v}`);
-        initChunk.push(`        _lcd_${v}.init(type=1)`);
+        initChunk.push(`        try:`);
+        initChunk.push(`            _lcd_${v}.init(type=1)`);
+        initChunk.push(`        except Exception:`);
+        initChunk.push(`            _lcd_${v}.init()`);
         initChunk.push(`        lcd_${v} = _lcd_${v}`);
         initChunk.push(`    except Exception as _lcd_err:`);
         initChunk.push(`        print("ST7735 LCD init skipped:", _lcd_err)`);
-        initChunk.push(`lcd_canvas_${v} = image.Image(${w}, ${h}, image.RGB565)`);
+        initChunk.push(`lcd_canvas_${v} = _alloc_rgb565_canvas(${w}, ${h})`);
+        break;
+      }
+      case 'osd_annotator': {
+        initChunk.push(`# @init ${node.id} (${node.title} — offscreen fallback canvas)`);
+        initChunk.push(`osd_canvas_${v} = None`);
         break;
       }
       case 'mjpeg_recorder': {
@@ -930,7 +969,7 @@ export function compileFlowGraphToMicroPython(
       }
       case 'video_reader': {
         const out = outVar(node.id, 'frame');
-        body.push(`    ${out} = reader_${v}.next_frame(copy_to_fb=True, loop=${pyBool(node.params.loop, true)})`);
+        body.push(`    ${out} = reader_${v}.next_frame(copy_to_fb=True, loop=${pyBool(node.params.loop, true)}) if reader_${v} is not None else None`);
         break;
       }
       case 'frame_grabber': {
@@ -941,7 +980,7 @@ export function compileFlowGraphToMicroPython(
       }
       case 'image_file_loader': {
         const out = outVar(node.id, 'frame');
-        body.push(`    ${out} = static_img_${v}.copy()`);
+        body.push(`    ${out} = static_img_${v}.copy() if static_img_${v} is not None else None`);
         break;
       }
 
@@ -1028,8 +1067,10 @@ export function compileFlowGraphToMicroPython(
           body.push(`                    ${annOut}.draw_rectangle(_r, color=(0, 255, 255))`);
           body.push(`                    ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
         } else {
+          body.push(`        if ${annOut}.bpp() != 1:`);
+          body.push(`            ${annOut}.to_grayscale()`);
           body.push(`        for _r in ${annOut}.find_features(cascade_${v}, threshold=${thresh}, scale_factor=${scale}):`);
-          body.push(`            ${annOut}.draw_rectangle(_r, color=(0, 255, 255))`);
+          body.push(`            ${annOut}.draw_rectangle(_r, color=255)`);
           body.push(`            ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
         }
         break;
@@ -1044,6 +1085,8 @@ export function compileFlowGraphToMicroPython(
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${idOut}, ${distOut} = "unknown", 999999`);
         body.push(`    if ${annOut} is not None and len(lbp_db_${v}) > 0:`);
+        body.push(`        if ${annOut}.bpp() != 1:`);
+        body.push(`            ${annOut}.to_grayscale()`);
         body.push(`        _rois_${v} = [f["rect"] for f in ${facesIn} if isinstance(f, dict) and "rect" in f] or [(0, 0, ${annOut}.width(), ${annOut}.height())]`);
         body.push(`        for _r in _rois_${v}:`);
         body.push(`            _d0 = ${annOut}.find_lbp(_r)`);
@@ -1053,8 +1096,8 @@ export function compileFlowGraphToMicroPython(
         body.push(`                if _dist < _best_dist:`);
         body.push(`                    _best_dist, _best_name = _dist, _subj`);
         body.push(`            ${idOut}, ${distOut} = _best_name, _best_dist`);
-        body.push(`            ${annOut}.draw_rectangle(_r, color=(0, 255, 0) if _best_name != "unknown" else (255, 80, 80))`);
-        body.push(`            ${annOut}.draw_string(_r[0], max(0, _r[1] - 10), "%s (%d)" % (_best_name, _best_dist), color=(255, 255, 0))`);
+        body.push(`            ${annOut}.draw_rectangle(_r, color=255 if _best_name != "unknown" else 128)`);
+        body.push(`            ${annOut}.draw_string(_r[0], max(0, _r[1] - 10), "%s (%d)" % (_best_name, _best_dist), color=255)`);
         break;
       }
       case 'pose_estimation': {
@@ -1249,7 +1292,13 @@ export function compileFlowGraphToMicroPython(
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${vecOut}, ${spdOut} = {"dx": 0.0, "dy": 0.0, "resp": 0.0}, 0.0`);
         body.push(`    if ${annOut} is not None:`);
-        body.push(`        if prev_frame_${v} is not None:`);
+        body.push(`        if prev_frame_${v} is None:`);
+        body.push(`            try:`);
+        body.push(`                prev_frame_${v} = sensor.alloc_extra_fb(${annOut}.width(), ${annOut}.height(), ${annOut}.format())`);
+        body.push(`                prev_frame_${v}.replace(${annOut})`);
+        body.push(`            except Exception:`);
+        body.push(`                prev_frame_${v} = ${annOut}.copy()`);
+        body.push(`        else:`);
         body.push(`            _disp = prev_frame_${v}.find_displacement(${annOut})`);
         body.push(`            if _disp.response() >= ${minResp}:`);
         body.push(`                _dx, _dy = _disp.x_translation(), _disp.y_translation()`);
@@ -1257,7 +1306,7 @@ export function compileFlowGraphToMicroPython(
         body.push(`                ${vecOut} = {"dx": round(_dx, 2), "dy": round(_dy, 2), "resp": round(_disp.response(), 2)}`);
         body.push(`                _cx, _cy = ${annOut}.width() // 2, ${annOut}.height() // 2`);
         body.push(`                ${annOut}.draw_arrow(_cx, _cy, int(_cx + _dx * ${scaleVec}), int(_cy + _dy * ${scaleVec}), color=(0, 255, 255))`);
-        body.push(`        prev_frame_${v} = ${annOut}.copy()`);
+        body.push(`            prev_frame_${v}.replace(${annOut})`);
         break;
       }
       case 'keypoint_tracker': {
@@ -1269,6 +1318,8 @@ export function compileFlowGraphToMicroPython(
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${matchOut}, ${lockedOut} = [], False`);
         body.push(`    if ${annOut} is not None:`);
+        body.push(`        if ${annOut}.bpp() != 1:`);
+        body.push(`            ${annOut}.to_grayscale()`);
         body.push(`        _kpts = ${annOut}.find_keypoints(max_keypoints=${pyNum(node.params.maxKeypoints, 100)}, threshold=${pyNum(node.params.threshold, 20)}, corner_detector=image.${detMode})`);
         body.push(`        if ref_kpts_${v} is None and _kpts:`);
         body.push(`            ref_kpts_${v} = _kpts`);
@@ -1276,8 +1327,8 @@ export function compileFlowGraphToMicroPython(
         body.push(`            _m = image.match_descriptor(ref_kpts_${v}, _kpts, threshold=${pyNum(node.params.matchThreshold, 85)})`);
         body.push(`            if _m.count() > 6:`);
         body.push(`                ${lockedOut} = True`);
-        body.push(`                ${annOut}.draw_rectangle(_m.rect(), color=(0, 255, 0))`);
-        body.push(`                ${annOut}.draw_cross(_m.cx(), _m.cy(), color=(0, 255, 0))`);
+        body.push(`                ${annOut}.draw_rectangle(_m.rect(), color=255)`);
+        body.push(`                ${annOut}.draw_cross(_m.cx(), _m.cy(), color=255)`);
         body.push(`                ${matchOut}.append({"cx": _m.cx(), "cy": _m.cy(), "rect": _m.rect(), "theta": _m.theta()})`);
         break;
       }
@@ -1290,10 +1341,12 @@ export function compileFlowGraphToMicroPython(
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${rectOut}, ${foundOut} = [], False`);
         body.push(`    if ${annOut} is not None and tpl_${v} is not None:`);
+        body.push(`        if ${annOut}.bpp() != 1:`);
+        body.push(`            ${annOut}.to_grayscale()`);
         body.push(`        _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${pyNum(node.params.step, 4)}, search=image.${searchMode})`);
         body.push(`        if _r:`);
         body.push(`            ${foundOut} = True`);
-        body.push(`            ${annOut}.draw_rectangle(_r, color=(255, 255, 0))`);
+        body.push(`            ${annOut}.draw_rectangle(_r, color=255)`);
         body.push(`            ${rectOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
         break;
       }
@@ -1305,19 +1358,25 @@ export function compileFlowGraphToMicroPython(
         const trigT = pyNum(node.params.triggerThreshold, 12);
         const alpha = pyNum(node.params.bgBlendAlpha, 0.05);
         const minArea = pyNum(node.params.minArea, 80);
+        const labLo = Math.max(0, Math.min(100, Math.round((trigT * 2 * 100) / 255)));
         body.push(`    ${diffOut} = ${imgIn}`);
         body.push(`    ${motOut}, ${regOut} = False, []`);
         body.push(`    if ${imgIn} is not None:`);
         body.push(`        if bg_img_${v} is None:`);
-        body.push(`            bg_img_${v} = ${imgIn}.copy()`);
+        body.push(`            try:`);
+        body.push(`                bg_img_${v} = sensor.alloc_extra_fb(${imgIn}.width(), ${imgIn}.height(), ${imgIn}.format())`);
+        body.push(`                bg_img_${v}.replace(${imgIn})`);
+        body.push(`            except Exception:`);
+        body.push(`                bg_img_${v} = ${imgIn}.copy()`);
         body.push(`        else:`);
-        body.push(`            ${diffOut} = ${imgIn}.copy().difference(bg_img_${v})`);
+        body.push(`            bg_img_${v}.blend(${imgIn}, alpha=${Math.max(1, Math.min(255, Math.round(alpha * 256)))})`);
+        body.push(`            ${diffOut}.difference(bg_img_${v})`);
         body.push(`            _st = ${diffOut}.get_statistics()`);
         body.push(`            ${motOut} = (_st.l_mean() >= ${trigT})`);
         body.push(`            if ${motOut}:`);
-        body.push(`                for _b in ${diffOut}.find_blobs([(${trigT * 2}, 255)], area_threshold=${minArea}, merge=True):`);
+        body.push(`                _mth_${v} = [(${trigT * 2}, 255)] if ${diffOut}.bpp() == 1 else [(${labLo}, 100, -128, 127, -128, 127)]`);
+        body.push(`                for _b in ${diffOut}.find_blobs(_mth_${v}, area_threshold=${minArea}, merge=True):`);
         body.push(`                    ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
-        body.push(`            bg_img_${v}.blend(${imgIn}, alpha=${Math.round(alpha * 256)})`);
         break;
       }
 
@@ -1345,10 +1404,15 @@ export function compileFlowGraphToMicroPython(
       case 'binary_threshold': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
+        const minV = pyNum(node.params.minVal, 100);
+        const maxV = pyNum(node.params.maxVal, 255);
+        const labMin = Math.max(0, Math.min(100, Math.round((minV * 100) / 255)));
+        const labMax = Math.max(0, Math.min(100, Math.round((maxV * 100) / 255)));
         body.push(`    ${imgOut} = ${imgIn}`);
         body.push(`    if ${imgOut} is not None:`);
+        body.push(`        _bth_${v} = [(${minV}, ${maxV})] if ${imgOut}.bpp() == 1 else [(${labMin}, ${labMax}, -128, 127, -128, 127)]`);
         body.push(
-          `        ${imgOut}.binary([(${pyNum(node.params.minVal, 100)}, ${pyNum(node.params.maxVal, 255)})], invert=${pyBool(node.params.invert, false)}, zero=${pyBool(node.params.zero, false)})`
+          `        ${imgOut}.binary(_bth_${v}, invert=${pyBool(node.params.invert, false)}, zero=${pyBool(node.params.zero, false)})`
         );
         break;
       }
@@ -1429,8 +1493,12 @@ export function compileFlowGraphToMicroPython(
         const keepAspect = node.params.keepAspect !== false;
         body.push(`    ${imgOut} = ${imgIn}`);
         body.push(`    if ${imgOut} is not None:`);
+        body.push(`        _rx_${v}, _ry_${v}, _rw_${v}, _rh_${v} = ${roiTuple}`);
+        body.push(`        _rx_${v} = max(0, min(${imgOut}.width() - 1, _rx_${v}))`);
+        body.push(`        _ry_${v} = max(0, min(${imgOut}.height() - 1, _ry_${v}))`);
+        body.push(`        _rw_${v} = max(1, min(${imgOut}.width() - _rx_${v}, _rw_${v}))`);
+        body.push(`        _rh_${v} = max(1, min(${imgOut}.height() - _ry_${v}, _rh_${v}))`);
         if (keepAspect) {
-          body.push(`        _rx_${v}, _ry_${v}, _rw_${v}, _rh_${v} = ${roiTuple}`);
           body.push(`        if _rw_${v} * ${targetH} > _rh_${v} * ${targetW}:`);
           body.push(`            _nw_${v} = max(1, (_rh_${v} * ${targetW}) // ${targetH})`);
           body.push(`            _rx_${v} += (_rw_${v} - _nw_${v}) // 2`);
@@ -1439,10 +1507,8 @@ export function compileFlowGraphToMicroPython(
           body.push(`            _nh_${v} = max(1, (_rw_${v} * ${targetH}) // ${targetW})`);
           body.push(`            _ry_${v} += (_rh_${v} - _nh_${v}) // 2`);
           body.push(`            _rh_${v} = _nh_${v}`);
-          body.push(`        ${imgOut}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}))`);
-        } else {
-          body.push(`        ${imgOut}.scale(x_size=${targetW}, y_size=${targetH}, roi=${roiTuple})`);
         }
+        body.push(`        ${imgOut}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}))`);
         break;
       }
       case 'find_lines': {
@@ -1503,11 +1569,19 @@ export function compileFlowGraphToMicroPython(
         const errOut = outVar(node.id, 'error_px');
         const thetaOut = outVar(node.id, 'theta_deg');
         const annOut = outVar(node.id, 'annotated');
-        const threshTuple = parseIntTuple(node.params.threshold, 2, [0, 60]);
+        const regNums = String(node.params.threshold ?? '0,60')
+          .split(/[\s,;]+/)
+          .map((x) => parseInt(x.trim(), 10))
+          .filter((n) => Number.isFinite(n));
+        const rLo = regNums[0] ?? 0;
+        const rHi = regNums[1] ?? 60;
+        const labLo = Math.max(0, Math.min(100, Math.round((rLo * 100) / 255)));
+        const labHi = Math.max(0, Math.min(100, Math.round((rHi * 100) / 255)));
         body.push(`    ${annOut} = ${imgIn}`);
         body.push(`    ${errOut}, ${thetaOut} = 0.0, 0.0`);
         body.push(`    if ${annOut} is not None:`);
-        body.push(`        _reg = ${annOut}.get_regression([${threshTuple}], robust=${pyBool(node.params.robust, true)})`);
+        body.push(`        _rth_${v} = [(${rLo}, ${rHi})] if ${annOut}.bpp() == 1 else [(${labLo}, ${labHi}, -128, 127, -128, 127)]`);
+        body.push(`        _reg = ${annOut}.get_regression(_rth_${v}, robust=${pyBool(node.params.robust, true)})`);
         body.push(`        if _reg:`);
         body.push(`            ${annOut}.draw_line(_reg.line(), color=(255, 255, 0), thickness=2)`);
         body.push(`            ${errOut} = float(abs(_reg.rho()) - ${annOut}.width() / 2.0)`);
@@ -1599,8 +1673,10 @@ export function compileFlowGraphToMicroPython(
         const imgOut = outVar(node.id, 'image');
         body.push(`    ${imgOut} = ${imgIn}`);
         body.push(`    if ${imgOut} is None:`);
-        body.push(`        ${imgOut} = image.Image(160, 80, image.RGB565)`);
-        body.push(`        ${imgOut}.clear()`);
+        body.push(`        if osd_canvas_${v} is None:`);
+        body.push(`            osd_canvas_${v} = _alloc_rgb565_canvas(160, 80)`);
+        body.push(`        osd_canvas_${v}.clear()`);
+        body.push(`        ${imgOut} = osd_canvas_${v}`);
         body.push(`    ${imgOut}.draw_string(${pyNum(node.params.x, 4)}, ${pyNum(node.params.y, 4)}, ${pyStr(node.params.prefix ?? 'VAL:')} + str(${lblIn}), color=(255, 255, 0))`);
         if (node.params.showFps !== false) {
           body.push(`    ${imgOut}.draw_string(4, max(0, ${imgOut}.height() - 12), "FPS:%.1f" % clock.fps(), color=(0, 255, 0))`);
