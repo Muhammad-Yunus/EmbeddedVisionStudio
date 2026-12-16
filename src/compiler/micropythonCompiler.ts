@@ -568,6 +568,11 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('sensor.reset()');
         initChunk.push(`sensor.set_pixformat(sensor.${pixformat})`);
         initChunk.push(`sensor.set_framesize(sensor.${framesize})`);
+        initChunk.push('try:');
+        initChunk.push('    if sensor.get_id() in (0x76, 0x73):');
+        initChunk.push('        sensor.set_framebuffers(1)');
+        initChunk.push('except Exception:');
+        initChunk.push('    pass');
         if (node.params.vflip) initChunk.push('sensor.set_vflip(True)');
         if (node.params.hmirror) initChunk.push('sensor.set_hmirror(True)');
         initChunk.push('sensor.skip_frames(time=2000)');

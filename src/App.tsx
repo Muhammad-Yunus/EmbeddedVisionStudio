@@ -821,31 +821,61 @@ export default function App() {
     }
     const previewScript = [
       'import sensor, time',
-      'sensor.reset()',
-      'sensor.set_pixformat(sensor.RGB565)',
-      'sensor.set_framesize(sensor.QVGA)',
-      'sensor.skip_frames(time=1200)',
+      'def _init_cam(framesize, fb_count):',
+      '    sensor.reset()',
+      '    sensor.set_pixformat(sensor.RGB565)',
+      '    sensor.set_framesize(framesize)',
+      '    try:',
+      '        sensor.set_framebuffers(fb_count)',
+      '    except Exception:',
+      '        pass',
+      '    sensor.skip_frames(time=800)',
+      '    return sensor.snapshot()',
+      'sid = 0',
+      'try:',
+      '    sensor.reset()',
+      '    sid = sensor.get_id()',
+      'except Exception as e:',
+      '    print("[EVS] sensor.reset() error:", e)',
+      '    raise',
+      'mode_label = "QVGA RGB565"',
+      'try:',
+      '    _init_cam(sensor.QVGA, 1 if sid in (0x76, 0x73) else 2)',
+      'except RuntimeError as e:',
+      '    print("[EVS] QVGA capture failed (" + str(e) + ") on sensor 0x%02X, retrying QQVGA single-buffer..." % sid)',
+      '    mode_label = "QQVGA RGB565 (1-FB)"',
+      '    try:',
+      '        _init_cam(sensor.QQVGA, 1)',
+      '    except RuntimeError as e2:',
+      '        print("[EVS] DCMI timeout on sensor 0x%02X: I2C/SCCB OK, but no VSYNC/PCLK frame received. Check 24-pin DVP ribbon, camera orientation, or OV7670 vs OV2640/OV7725 wiring." % sid)',
+      '        raise e2',
       'clock = time.clock()',
-      'print("[EVS] Live camera test started (QVGA RGB565)")',
+      'print("[EVS] Live camera test started:", mode_label, "sensor=0x%02X" % sid)',
       'while True:',
       '    clock.tick()',
       '    img = sensor.snapshot()',
     ].join('\n');
+    const prevDeploying = controlsRef.current.isDeploying;
+    controlsRef.current.isDeploying = true;
     try {
       setFbEnabled(true);
       setIsStreamPaused(false);
+      await new Promise((r) => setTimeout(r, 35));
       await driver.stopScript();
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 90));
       await driver.setFramebufferEnable(true);
+      await new Promise((r) => setTimeout(r, 30));
       await driver.execScript(previewScript);
       setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
-      appendLog('system', 'Started live OpenMV camera stream test (QVGA RGB565 + USBDBG_FB_ENABLE=1).', 'info');
+      appendLog('system', 'Started live OpenMV camera stream test (QVGA -> QQVGA 1-FB auto-fallback + USBDBG_FB_ENABLE=1).', 'info');
     } catch (err) {
       appendLog(
         'system',
         `Live camera test failed: ${err instanceof Error ? err.message : String(err)}`,
         'error'
       );
+    } finally {
+      controlsRef.current.isDeploying = prevDeploying;
     }
   };
 

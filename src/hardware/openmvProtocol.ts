@@ -42,7 +42,12 @@ export const ATTR_IDS = {
 
 const SENSOR_ID_MAP: Record<number, string> = {
   0x26: 'OV2640',
+  0x2642: 'OV2640',
+  0x36: 'OV3660',
   0x56: 'OV5640',
+  0x5640: 'OV5640',
+  0x73: 'OV7670',
+  0x76: 'OV7670 / OV7690',
   0x77: 'OV7725',
   0x96: 'OV9650',
   0x13: 'MT9V034',
