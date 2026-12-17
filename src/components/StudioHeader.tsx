@@ -26,8 +26,10 @@ import {
   Layers,
   ChevronDown,
   FolderOpen,
+  HardDriveDownload,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
+import { PROJECT_PRESETS } from '../data/projectPresets';
 
 export type WorkspaceViewMode = 'graph' | 'split' | 'code' | 'train';
 
@@ -65,6 +67,7 @@ interface StudioHeaderProps {
   projectCount: number;
   isSavingProject: boolean;
   onOpenProjects: () => void;
+  onOpenFirmwareFlash: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = ({
@@ -101,6 +104,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   projectCount,
   isSavingProject,
   onOpenProjects,
+  onOpenFirmwareFlash,
 }) => {
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | 'deploy' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -235,7 +239,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-medium text-[#1F2328]"
                 >
                   <Layers className="w-3.5 h-3.5 text-[#C99616]" />
-                  <span>Load Preset Project (20)</span>
+                  <span>Load Preset Project ({PROJECT_PRESETS.length})</span>
                 </button>
                 <div className="my-1 border-t border-[#ECE7DC]" />
                 <button
@@ -383,6 +387,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   >
                     Soft Reset STM32H743 (USBDBG)
                   </button>
+                  <div className="my-1 border-t border-[#ECE7DC]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenFirmwareFlash();
+                      setOpenMenu(null);
+                    }}
+                    className="w-full py-1 px-2 rounded bg-[#FEF6D0] hover:bg-[#FDEBA0] text-left font-semibold text-[#1F2328] flex items-center gap-1.5"
+                  >
+                    <HardDriveDownload className="w-3.5 h-3.5 text-[#C99616] shrink-0" />
+                    <span>Flash OpenMV v4.4.1 (USB DFU)</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -438,6 +454,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    onOpenFirmwareFlash();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-semibold text-[#1F2328]"
+                >
+                  <HardDriveDownload className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>Flash OpenMV v4.4.1 (DFU)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     onChangeViewMode('train');
                     setOpenMenu(null);
                   }}
@@ -476,7 +503,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               <div className="absolute left-0 top-full mt-1 w-72 bg-white border border-[#DCD6C8] rounded-lg shadow-lg p-3 text-[11.5px] z-50 space-y-1.5 text-[#374151]">
                 <div className="font-semibold text-[#1F2328]">OpenMV USB Connection Guide</div>
                 <p className="leading-relaxed">
-                  1. Flash OpenMV firmware for WeAct STM32H743 onto your board and connect via USB Type-C.
+                  1. Flash OpenMV v4.4.1 firmware for WeAct STM32H743 onto your board and connect via USB Type-C.
                 </p>
                 <p className="leading-relaxed">
                   2. Click <strong>Connect</strong> → <strong>OpenMV USB VCP</strong> (Chrome/Edge Web Serial) to receive real camera video frames, execute compiled scripts, and read stdout.
@@ -484,6 +511,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                 <p className="leading-relaxed">
                   3. Or choose <strong>USB UVC Video</strong> for standard UVC USB camera capture.
                 </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenFirmwareFlash();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full mt-1 py-1.5 px-2.5 rounded-md bg-[#FEF6D0] hover:bg-[#FDEBA0] text-[#1F2328] font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <HardDriveDownload className="w-3.5 h-3.5 text-[#C99616]" />
+                  <span>Open Firmware Flasher (v4.4.1)</span>
+                </button>
               </div>
             )}
           </div>
@@ -562,7 +600,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenPresets}
-            title="Browse 20 OpenMV v4.4.1 Preset Projects (56/56 Blocks)"
+            title={`Browse ${PROJECT_PRESETS.length} OpenMV v4.4.1 Preset Projects (56/56 Blocks)`}
             className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Layers className="w-3.5 h-3.5 text-[#9A6F00]" />
@@ -770,6 +808,24 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     </div>
                   </div>
                 </button>
+                <div className="mt-1 pt-1 border-t border-[#ECE7DC]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenFirmwareFlash();
+                      setOpenMenu(null);
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] flex items-start gap-2.5"
+                  >
+                    <HardDriveDownload className="w-4 h-4 text-[#C99616] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold text-[#1F2328]">Flash OpenMV v4.4.1 (USB DFU)</div>
+                      <div className="text-[10.5px] text-[#6B7280]">
+                        WeAct STM32H743 Internal Flash (openmv.bin @ 0x08000000)
+                      </div>
+                    </div>
+                  </button>
+                </div>
                 {isConnected && (
                   <div className="mt-1 pt-1 border-t border-[#ECE7DC]">
                     <button

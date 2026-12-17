@@ -52,13 +52,17 @@ function tryParseMappedLineEdit(
       if (mPix && /^sensor\.set_pixformat\(/.test(c)) {
         return [{ key: 'pixformat', value: mPix[1] }];
       }
-      const mFs = /^sensor\.set_framesize\(sensor\.(QQVGA|QVGA|VGA|HQVGA|QQCIF|QCIF|CIF|B64X64|B128X128|B160X120|B320X240|LCD)\)$/.exec(e);
+      const mFs = /^sensor\.set_framesize\(sensor\.(QQVGA|HQQVGA|QVGA|VGA|HQVGA|QQCIF|QCIF|CIF|B64X64|B128X128|B160X160|B320X320|LCD)\)$/.exec(e);
       if (mFs && /^sensor\.set_framesize\(/.test(c)) {
         return [{ key: 'framesize', value: mFs[1] }];
       }
       const mGain = /^sensor\.set_auto_gain\((True|False)\)$/.exec(e);
       if (mGain && /^sensor\.set_auto_gain\(/.test(c)) {
         return [{ key: 'autoGain', value: mGain[1] === 'True' }];
+      }
+      const mWb = /^sensor\.set_auto_whitebal\((True|False)\)$/.exec(e);
+      if (mWb && /^sensor\.set_auto_whitebal\(/.test(c)) {
+        return [{ key: 'autoWhitebal', value: mWb[1] === 'True' }];
       }
       const mVflip = /^sensor\.set_vflip\((True|False)\)$/.exec(e);
       if (mVflip && /^sensor\.set_vflip\(/.test(c)) {
@@ -249,7 +253,11 @@ function tryParseMappedLineEdit(
     case 'lcd_display': {
       const mBl = /^lcd_bl_\w+\.value\((0|1)\)$/.exec(e);
       if (mBl && /^lcd_bl_\w+\.value\(/.test(c)) {
-        return [{ key: 'backlight', value: mBl[1] === '1' }];
+        return [{ key: 'backlight', value: mBl[1] === '0' }];
+      }
+      const mBgr = /^_lcd_\w+\.init\(type=2,\s*bgr=(True|False)\)$/.exec(e);
+      if (mBgr && /^_lcd_\w+\.init\(type=2,\s*bgr=/.test(c)) {
+        return [{ key: 'bgr', value: mBgr[1] === 'True' }];
       }
       return null;
     }

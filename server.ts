@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
+import crypto from 'node:crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
@@ -773,6 +774,320 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Failed to delete project: ${msg}` });
+    }
+  });
+
+  // ============================================================================
+  // WeAct Studio STM32H743VIT6 OpenMV v4.4.1 Official Firmware Proxy & Verifier
+  // ============================================================================
+
+  interface FirmwareCatalogTarget {
+    id: string;
+    title: string;
+    subtitle: string;
+    filename: string;
+    flashAddress: number;
+    flashAddressHex: string;
+    githubBlobUrl: string;
+    rawUrl: string;
+    recommended: boolean;
+  }
+
+  interface CachedFirmwareArtifact {
+    key: string;
+    targetId: string;
+    title: string;
+    filename: string;
+    flashAddress: number;
+    flashAddressHex: string;
+    githubBlobUrl: string;
+    rawUrl: string;
+    bytes: Buffer;
+    sizeBytes: number;
+    sha256: string;
+    crc32Hex: string;
+    initialSpHex: string;
+    resetVectorHex: string;
+    fetchedAt: string;
+  }
+
+  const WEACT_OPENMV_V441_TARGETS: FirmwareCatalogTarget[] = [
+    {
+      id: 'openmv_v441_internal',
+      title: 'OpenMV v4.4.1 Combined Image (Bootloader + Firmware)',
+      subtitle: 'Recommended first-time flash · Internal Flash @ 0x08000000 + 8MB SPI Flash FS',
+      filename: 'openmv.bin',
+      flashAddress: 0x08000000,
+      flashAddressHex: '0x08000000',
+      githubBlobUrl:
+        'https://github.com/WeActStudio/MiniSTM32H7xx/blob/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/openmv.bin',
+      rawUrl:
+        'https://raw.githubusercontent.com/WeActStudio/MiniSTM32H7xx/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/openmv.bin',
+      recommended: true,
+    },
+    {
+      id: 'firmware_v441_app',
+      title: 'OpenMV v4.4.1 Application Only (firmware.bin)',
+      subtitle: 'App update when OpenMV Bootloader is already installed @ 0x08040000',
+      filename: 'firmware.bin',
+      flashAddress: 0x08040000,
+      flashAddressHex: '0x08040000',
+      githubBlobUrl:
+        'https://github.com/WeActStudio/MiniSTM32H7xx/blob/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/firmware.bin',
+      rawUrl:
+        'https://raw.githubusercontent.com/WeActStudio/MiniSTM32H7xx/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/firmware.bin',
+      recommended: false,
+    },
+    {
+      id: 'bootloader_v441',
+      title: 'OpenMV v4.4.1 Bootloader Only (bootloader.bin)',
+      subtitle: 'WeAct H743 OpenMV USB bootloader @ 0x08000000',
+      filename: 'bootloader.bin',
+      flashAddress: 0x08000000,
+      flashAddressHex: '0x08000000',
+      githubBlobUrl:
+        'https://github.com/WeActStudio/MiniSTM32H7xx/blob/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/bootloader.bin',
+      rawUrl:
+        'https://raw.githubusercontent.com/WeActStudio/MiniSTM32H7xx/master/SDK/openmv/Firmwares/legacy%20version/V4.4.1/Internal%20Flash/bootloader.bin',
+      recommended: false,
+    },
+  ];
+
+  const FIRMWARE_TARGET_MAP = new Map(WEACT_OPENMV_V441_TARGETS.map((t) => [t.id, t]));
+  const firmwareCache = new Map<string, CachedFirmwareArtifact>();
+
+  const CRC32_TABLE_FW = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function computeBufCrc32Hex(buf: Buffer): string {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc = CRC32_TABLE_FW[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return '0x' + ((crc ^ 0xffffffff) >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  }
+
+  function resolveAllowlistedWeActFirmwareUrl(
+    targetIdRaw: unknown,
+    sourceUrlRaw: unknown
+  ): { target: FirmwareCatalogTarget; rawUrl: string; githubBlobUrl: string } {
+    const requestedId = typeof targetIdRaw === 'string' && targetIdRaw.trim() ? targetIdRaw.trim() : 'openmv_v441_internal';
+    const matchedTarget = FIRMWARE_TARGET_MAP.get(requestedId) ?? WEACT_OPENMV_V441_TARGETS[0];
+
+    if (typeof sourceUrlRaw !== 'string' || !sourceUrlRaw.trim()) {
+      return {
+        target: matchedTarget,
+        rawUrl: matchedTarget.rawUrl,
+        githubBlobUrl: matchedTarget.githubBlobUrl,
+      };
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(sourceUrlRaw.trim());
+    } catch {
+      throw new Error('Format URL firmware tidak valid.');
+    }
+
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Hanya HTTPS URL dari repositori resmi WeActStudio/MiniSTM32H7xx yang diizinkan.');
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    let repoRelativePath = '';
+
+    if (host === 'github.com') {
+      // Allow https://github.com/WeActStudio/MiniSTM32H7xx/blob/<branch>/<path>.bin
+      const prefix = '/WeActStudio/MiniSTM32H7xx/blob/';
+      if (!parsed.pathname.startsWith(prefix)) {
+        throw new Error('URL GitHub harus berasal dari repositori WeActStudio/MiniSTM32H7xx.');
+      }
+      repoRelativePath = parsed.pathname.slice(prefix.length);
+    } else if (host === 'raw.githubusercontent.com') {
+      const prefix = '/WeActStudio/MiniSTM32H7xx/';
+      if (!parsed.pathname.startsWith(prefix)) {
+        throw new Error('URL raw GitHub harus berasal dari repositori WeActStudio/MiniSTM32H7xx.');
+      }
+      repoRelativePath = parsed.pathname.slice(prefix.length);
+    } else {
+      throw new Error('Host firmware tidak termasuk allowlist (hanya github.com / raw.githubusercontent.com WeActStudio/MiniSTM32H7xx).');
+    }
+
+    const decodedLower = decodeURIComponent(repoRelativePath).toLowerCase();
+    if (!decodedLower.endsWith('.bin') || decodedLower.includes('..') || !repoRelativePath) {
+      throw new Error('File firmware harus berupa binary .bin yang valid.');
+    }
+
+    // Reconstruct URL exclusively against pinned origin so no user host/scheme reaches fetch
+    const pinnedRawUrl = `https://raw.githubusercontent.com/WeActStudio/MiniSTM32H7xx/${repoRelativePath}`;
+    const pinnedBlobUrl = `https://github.com/WeActStudio/MiniSTM32H7xx/blob/${repoRelativePath}`;
+    const inferredFilename = decodeURIComponent(repoRelativePath.split('/').pop() || matchedTarget.filename);
+    const inferredFlashAddr =
+      inferredFilename.toLowerCase() === 'firmware.bin' ? 0x08040000 : 0x08000000;
+
+    return {
+      target: {
+        ...matchedTarget,
+        filename: inferredFilename,
+        flashAddress: inferredFlashAddr,
+        flashAddressHex: `0x${inferredFlashAddr.toString(16).toUpperCase().padStart(8, '0')}`,
+      },
+      rawUrl: pinnedRawUrl,
+      githubBlobUrl: pinnedBlobUrl,
+    };
+  }
+
+  async function fetchAndVerifyWeActFirmware(
+    targetIdRaw: unknown,
+    sourceUrlRaw?: unknown
+  ): Promise<CachedFirmwareArtifact> {
+    const resolved = resolveAllowlistedWeActFirmwareUrl(targetIdRaw, sourceUrlRaw);
+    const cacheKey = `${resolved.target.id}::${resolved.rawUrl}`;
+    const existing = firmwareCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    let upstreamRes: globalThis.Response;
+    try {
+      upstreamRes = await fetch(resolved.rawUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'EmbeddedVisionStudio/1.0 STM32H743-DFU-Fetcher',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!upstreamRes.ok) {
+      throw new Error(`Gagal mengunduh firmware dari GitHub (HTTP ${upstreamRes.status}).`);
+    }
+
+    const arrBuf = await upstreamRes.arrayBuffer();
+    const bytes = Buffer.from(arrBuf);
+    if (bytes.length < 4096 || bytes.length > 4 * 1024 * 1024) {
+      throw new Error(`Ukuran file firmware tidak valid (${bytes.length} bytes).`);
+    }
+
+    // Verify ARM Cortex-M7 vector table (Initial SP in STM32H7 SRAM + Reset vector in Internal Flash 0x08000000..0x08200000)
+    const initialSp = bytes.readUInt32LE(0);
+    const resetVector = bytes.readUInt32LE(4);
+    const isValidSp = initialSp >= 0x20000000 && initialSp <= 0x38010000;
+    const isValidReset = resetVector >= 0x08000000 && resetVector <= 0x08200000;
+    if (!isValidSp || !isValidReset) {
+      throw new Error(
+        `Header ARM Cortex-M7 STM32H743 tidak valid (SP=0x${initialSp.toString(16)}, Reset=0x${resetVector.toString(16)}).`
+      );
+    }
+
+    const artifact: CachedFirmwareArtifact = {
+      key: cacheKey,
+      targetId: resolved.target.id,
+      title: resolved.target.title,
+      filename: resolved.target.filename,
+      flashAddress: resolved.target.flashAddress,
+      flashAddressHex: resolved.target.flashAddressHex,
+      githubBlobUrl: resolved.githubBlobUrl,
+      rawUrl: resolved.rawUrl,
+      bytes,
+      sizeBytes: bytes.length,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      crc32Hex: computeBufCrc32Hex(bytes),
+      initialSpHex: `0x${initialSp.toString(16).toUpperCase().padStart(8, '0')}`,
+      resetVectorHex: `0x${resetVector.toString(16).toUpperCase().padStart(8, '0')}`,
+      fetchedAt: new Date().toISOString(),
+    };
+
+    firmwareCache.set(cacheKey, artifact);
+    return artifact;
+  }
+
+  function formatFirmwareMetadata(a: CachedFirmwareArtifact) {
+    return {
+      id: a.targetId,
+      title: a.title,
+      filename: a.filename,
+      flashAddress: a.flashAddress,
+      flashAddressHex: a.flashAddressHex,
+      githubBlobUrl: a.githubBlobUrl,
+      rawUrl: a.rawUrl,
+      sizeBytes: a.sizeBytes,
+      sha256: a.sha256,
+      crc32Hex: a.crc32Hex,
+      initialSpHex: a.initialSpHex,
+      resetVectorHex: a.resetVectorHex,
+      fetchedAt: a.fetchedAt,
+      downloadUrl: `/api/firmware/weact-h743/download?target=${encodeURIComponent(a.targetId)}`,
+    };
+  }
+
+  app.get('/api/firmware/weact-h743', (_req: Request, res: Response) => {
+    res.json({
+      board: 'WeAct Studio STM32H743VIT6',
+      version: 'OpenMV v4.4.1',
+      targets: WEACT_OPENMV_V441_TARGETS.map((t) => {
+        const cached = firmwareCache.get(`${t.id}::${t.rawUrl}`);
+        return {
+          ...t,
+          cached: cached ? formatFirmwareMetadata(cached) : null,
+        };
+      }),
+    });
+  });
+
+  app.post('/api/firmware/weact-h743/prepare', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { targetId?: unknown; sourceUrl?: unknown };
+      const artifact = await fetchAndVerifyWeActFirmware(body.targetId, body.sourceUrl);
+      res.json({
+        ok: true,
+        firmware: formatFirmwareMetadata(artifact),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isValidationErr =
+        msg.includes('allowlist') ||
+        msg.includes('repositori') ||
+        msg.includes('Format URL') ||
+        msg.includes('HTTPS') ||
+        msg.includes('.bin');
+      res.status(isValidationErr ? 400 : 502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/firmware/weact-h743/download', async (req: Request, res: Response) => {
+    try {
+      const artifact = await fetchAndVerifyWeActFirmware(req.query.target, req.query.url);
+      const safeName = artifact.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(artifact.bytes.length));
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('X-Firmware-SHA256', artifact.sha256);
+      res.setHeader('X-Firmware-CRC32', artifact.crc32Hex);
+      res.setHeader('X-Flash-Address', artifact.flashAddressHex);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(artifact.bytes);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isValidationErr =
+        msg.includes('allowlist') ||
+        msg.includes('repositori') ||
+        msg.includes('Format URL') ||
+        msg.includes('HTTPS') ||
+        msg.includes('.bin');
+      res.status(isValidationErr ? 400 : 502).json({ error: msg });
     }
   });
 

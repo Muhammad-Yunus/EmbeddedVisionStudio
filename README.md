@@ -11,7 +11,7 @@
 [![SQLite](https://img.shields.io/badge/Persistence-Server_SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)](./server/projectsDb.ts)
 [![TensorFlow.js](https://img.shields.io/badge/TensorFlow.js-Real_Training-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://www.tensorflow.org/js)
 [![OpenMV](https://img.shields.io/badge/OpenMV_Firmware-v4.4.1-F3CC38?style=flat-square&logoColor=111827)](https://openmv.io/)
-[![Presets](https://img.shields.io/badge/Presets-20_Projects_(56%2F56_Blocks)-2B2B2E?style=flat-square)](./src/data/projectPresets.ts)
+[![Presets](https://img.shields.io/badge/Presets-21_Projects_(56%2F56_Blocks)-2B2B2E?style=flat-square)](./src/data/projectPresets.ts)
 [![AI Assistant](https://img.shields.io/badge/AI_Assistant-Express_%2B_GenAI-7C3AED?style=flat-square)](./server.ts)
 [![MCU](https://img.shields.io/badge/MCU-STM32H743VIT6_480MHz-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)](https://www.st.com/)
 [![Web Serial](https://img.shields.io/badge/Transport-Web_Serial_USBDBG-16A34A?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API)
@@ -39,7 +39,7 @@
 
 <br />
 
-<img src="./docs/screenshot-presets.png" alt="Embedded Vision Studio — 20 OpenMV v4.4.1 Preset Projects (56/56 Blocks Covered)" width="100%" />
+<img src="./docs/screenshot-presets.png" alt="Embedded Vision Studio — 21 OpenMV v4.4.1 Preset Projects (56/56 Blocks Covered)" width="100%" />
 
 </div>
 
@@ -47,45 +47,46 @@
 
 ## Overview
 
-**Embedded Vision Studio** is a full-stack visual development, Edge-ML training, and AI-assisted embedded vision environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin with an embedded **0.96" ST7735 160×80 SPI4 onboard LCD twin**, a 56-block node-graph flow editor with **20 production preset projects (100% real OpenMV v4.4.1 block coverage)**, a docked **Block Properties** inspector with hardware-filtered dropdown selectors, a syntax-highlighted **1:1 MicroPython compiler & unmapped custom-code validator**, **server-side SQLite project persistence**, an Edge Impulse & Teachable Machine-style **TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio**, a knowledge-graph-backed **AI Pipeline & Hardware Assistant**, a double-buffered USB framebuffer video viewer, and direct STM32H743 peripheral Read/Write & flash deployment over Chrome/Edge Web Serial.
+**Embedded Vision Studio** is a full-stack visual development, Edge-ML training, and AI-assisted embedded vision environment engineered for the **WeAct Studio STM32H743VIT6** board running **OpenMV Firmware v4.4.1**. It combines an interactive 2×21 dual-row PCB pinout digital twin with an embedded **0.96" ST7735 160×80 SPI4 onboard LCD twin**, a 56-block node-graph flow editor with **21 production preset projects (100% real OpenMV v4.4.1 block coverage)**, a docked **Block Properties** inspector with hardware-filtered dropdown selectors, a syntax-highlighted **1:1 MicroPython compiler & unmapped custom-code validator**, **server-side SQLite project persistence**, an Edge Impulse & Teachable Machine-style **TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio**, a knowledge-graph-backed **AI Pipeline & Hardware Assistant**, a double-buffered USB framebuffer video viewer, a built-in **WebUSB DFU OpenMV v4.4.1 Firmware Flasher**, and direct STM32H743 peripheral Read/Write & flash deployment over Chrome/Edge Web Serial.
 
 ### Core Capabilities
 
-- **56 Verified OpenMV v4.4.1 Visual Blocks (Zero Dummy Blocks)** across 8 categories: `SOURCES`, `AI & DEEP LEARNING` (TFLite Micro, FOMO Object Detection, Image Classification, Face Detection/Recognition, MoveNet Pose Estimation, Semantic Segmentation, Built-in Person Detector), `TRACKING & ANALYTICS` (Multi-Object Centroid Tracker, Line Crossing Counter, Polygon Zone Counter, LAB Color Blob Tracker, Optical Flow, Keypoints, NCC Template Matching, Motion Diff), `IMAGE PROCESSING` (Preprocessing, Binary Threshold, Morphology, Canny Edges, Spatial Filters, Gamma/Color, Warp/Rotation, Crop/Resize, Hough Lines/Circles/Rects, AprilTags, QR/Barcode, Line Regression), `DISPLAY & OSD`, `PERIPHERALS & COMM`, `GPIO & HARDWARE`, and `LOGIC & CONTROL`. Every block compiles to executable OpenMV v4.4.1 MicroPython with `tf.load_builtin_model` tuple handling, automatic grayscale conversion for Haar/LBP/Keypoints/Template Matching, RGB565 6-tuple vs Grayscale 2-tuple thresholds, ROI clamping, and safe `/sd` checks.
-- **Interactive WeAct STM32H743VIT6 Digital Twin & 0.96" ST7735 LCD Twin**: Renders the exact 2×21 dual-row pinout with live GPIO/ADC/PWM/I2C/SPI/SD/DCMI bindings plus a real-time **0.96" ST7735 160×80 [SPI4 · PE10–PE14]** virtual LCD fitted directly inside the PCB screen frame, mirroring live camera video, upstream node frames, and `draw_string` overlays with an expandable 2× preview.
-- **Docked Block Properties Inspector & Hardware-Typed Dropdowns**: Double-click any canvas block to configure it in the right dock (`Video Stream` | `Block Properties`). Replaces error-prone free-text and unbounded numeric inputs with **78 typed dropdown/select controls** and **25 boolean toggles** across all 56 blocks, STM32H743 capability-filtered pin lists (ADC-only pins for `adc_input`, hardware `TIMx` PWM pins for `pwm_buzzer`/`servo_controller` with automatic timer/channel and `boundPins` synchronization), bounded numeric inputs, and optional `Custom` overrides for semi-custom values (I2C addresses, LAB thresholds, ROIs, logic expressions).
+- **56 Verified OpenMV v4.4.1 Visual Blocks (Zero Dummy Blocks)** across 8 categories: `SOURCES`, `AI & DEEP LEARNING` (TFLite Micro, FOMO Object Detection, Image Classification, Face Detection/Recognition, MoveNet Pose Estimation, Semantic Segmentation, Built-in Person Detector), `TRACKING & ANALYTICS` (Multi-Object Centroid Tracker, Line Crossing Counter, Polygon Zone Counter, LAB Color Blob Tracker, Optical Flow, Keypoints, NCC Template Matching, Motion Diff), `IMAGE PROCESSING` (Preprocessing, Binary Threshold, Morphology, Canny Edges, Spatial Filters, Gamma/Color, Warp/Rotation, Crop/Resize, Hough Lines/Circles/Rects, AprilTags, QR/Barcode, Line Regression), `DISPLAY & OSD`, `PERIPHERALS & COMM`, `GPIO & HARDWARE`, and `LOGIC & CONTROL`. Every block compiles to executable OpenMV v4.4.1 MicroPython with `tf.load_builtin_model` tuple handling, automatic grayscale conversion for Haar/LBP/Keypoints/Template Matching, RGB565 6-tuple vs Grayscale 2-tuple thresholds, ROI clamping, reference-counted fan-out `.copy()` isolation, native 12-bit STM32 ADC scaling (`0–4095 → 0–3300 mV`), and safe `/sd` checks.
+- **Interactive WeAct STM32H743VIT6 Digital Twin & 0.96" ST7735 LCD Twin**: Renders the exact 2×21 dual-row pinout with live GPIO/ADC/PWM/I2C1 (`PB8`/`PB9`)/SPI/SD/DCMI bindings plus a real-time **0.96" ST7735 160×80 [SPI4 · PE10–PE14]** virtual LCD fitted directly inside the PCB screen frame, mirroring live camera video, upstream node frames, and `draw_string` overlays with an expandable 2× preview.
+- **Docked Block Properties Inspector & Hardware-Typed Dropdowns**: Double-click any canvas block to configure it in the right dock (`Video Stream` | `Block Properties` — auto-switching from `Video Stream` when double-clicked). Replaces error-prone free-text and unbounded numeric inputs with **78 typed dropdown/select controls** and **25 boolean toggles** across all 56 blocks, STM32H743 capability-filtered pin lists (ADC-only pins for `adc_input`, hardware `TIMx` PWM pins for `pwm_buzzer`/`servo_controller` with automatic timer/channel and `boundPins` synchronization), bounded numeric inputs, and optional `Custom` overrides for semi-custom values (I2C addresses, LAB thresholds, ROIs, logic expressions).
 - **Syntax-Highlighted MicroPython Editor & Strict 1:1 Block-Mapping Guard**: Lightweight pixel-aligned MicroPython/OpenMV syntax highlighting (keywords, OpenMV modules, builtins, strings, numbers, and `@node`/`@init` compiler directives) with `Tab` indentation and synchronized selected-node line highlighting in **Split** and **Code** views. Manual edits are validated in real time against the Flow Graph: recognized block-parameter edits offer one-click **Sync ke Block**, while unmapped custom code without a block representation triggers a blocking error banner, red gutter/line markers, `Problems` diagnostics, Run/Deploy lockout, and one-click **Resync 1:1**.
 - **Server-Side SQLite Project Persistence & Project Manager**: Uses server-side SQLite (`node:sqlite` stored in `data/studio.db`) via REST APIs (`/api/projects/*`) with zero browser `localStorage`/`IndexedDB` dependency. Supports creating blank projects, saving snapshots, switching active workspaces, renaming, duplicating, deleting, and automatic persistence of graphs, pins, custom scripts, and active presets.
-- **20 Production Project Presets (`56/56` Block Coverage)**: Built-in searchable **Preset Gallery** (`Presets` toolbar button or `File → Load Preset Project (20)`) spanning 6 engineering categories (`AI & Vision`, `Tracking & Analytics`, `Robotics & Control`, `Industrial Inspection`, `Security & Logging`, `Hardware & Peripherals`). Every preset auto-layouts cleanly onto the canvas, applies hardware pin overrides (`PB0` Servo `TIM3_CH3`, `PA4` `DAC1_OUT1`) when needed, and compiles with zero errors and zero warnings into verified MicroPython `main.py`.
+- **21 Production Project Presets (`56/56` Block Coverage)**: Built-in searchable **Preset Gallery** (`Presets` toolbar button or `File → Load Preset Project (21)`) spanning 6 engineering categories (`AI & Vision`, `Tracking & Analytics`, `Robotics & Control`, `Industrial Inspection`, `Security & Logging`, `Hardware & Peripherals`), starting with **#01 Simple Camera to 0.96" LCD** as the minimal default starter pipeline. Every preset auto-layouts cleanly onto the canvas, applies hardware pin overrides (`PB0` Servo `TIM3_CH3`, `PA4`/`PA5` DAC, `PB13` `SPI2_SCK`) when needed, and compiles with zero errors into verified MicroPython `main.py`.
 - **In-Browser TensorFlow Lite Training Studio (`Train ML`)**: Train real `@tensorflow/tfjs` models for **Image Classification**, **Object Detection (Edge Impulse FOMO)** with interactive bounding-box labeling, **Semantic Segmentation**, and **Pose Estimation (Keypoint Heatmaps)** with interactive skeleton annotation — capturing real samples directly from Webcam, connected OpenMV STM32H743 USB stream, or uploaded images.
-- **STM32H743 ARM CMSIS-NN Hardware Optimization & TFLite v3 Compiler**: Performs representative-dataset activation calibration, per-channel symmetric **INT8** weight quantization (`arm_convolve_wrapper_s8`, `arm_depthwise_conv_s8_opt`, `arm_convolve_1x1_s8_fast`, `arm_fully_connected_s8`, `arm_softmax_s8` Cortex-M7 SIMD kernels), **FP16** compression, magnitude weight pruning, 32-byte D-Cache AXI SRAM arena profiling, and verified `TFL3` Schema v3 FlatBuffer binary compilation + direct `/sd/` flash deploy & Flow Graph sync.
+- **STM32H743 ARM CMSIS-NN Hardware Optimization & TFLite v3 Compiler**: Performs representative-dataset activation calibration, per-channel symmetric **INT8** weight quantization (`arm_convolve_wrapper_s8`, `arm_depthwise_conv_s8_opt`, `arm_convolve_1x1_s8_fast`, `arm_fully_connected_s8`, `arm_softmax_s8` Cortex-M7 SIMD kernels) with automatic `UINT8 → INT8` `QUANTIZE` input scaling when needed, **FP16** compression, magnitude weight pruning, 32-byte D-Cache AXI SRAM arena profiling, and verified `TFL3` Schema v3 FlatBuffer binary compilation + direct `/sd/` flash deploy & Flow Graph sync.
 - **AI Pipeline & Hardware Assistant**: Dockable chat panel backed by a server-side `@google/genai` endpoint (`POST /api/ai/chat`) equipped with the live **56-block OpenMV v4.4.1 Knowledge Graph**, port interconnection DAG rules, **WeAct STM32H743VIT6** pinout specs, and live Serial Monitor telemetry. Synthesizes auto-laid-out flow pipelines directly onto the canvas, audits pin conflicts, transmits/reads serial REPL commands, executes live GPIO/ADC/PWM/I2C/`/sd` I/O, and triggers `main.py` flash deploys.
-- **Official OpenMV `usbdbg` Binary Protocol & Multi-Sensor Hardware Support**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing, 2-phase 6-byte USBDBG packets, `921600` baud with `12000000` fallback, `DTR=true / RTS=false`) for double-buffered 512 KB framebuffer capture, stdout streaming, 1-click `main.py` & `.tflite` flash deployment, and real-time GPIO/ADC/PWM/I2C/MicroSD RPCs. Supports `OV5640`, `OV2640`, `OV7670 (0x76)`, and `OV7690` sensors with automatic `sensor.set_framebuffers(1)` & `QVGA → QQVGA` fallback for low-RAM/OV7670 sensors, plus safety-disabled **Run** and **Deploy** toolbar buttons whenever the board is disconnected or unmapped custom code errors are active.
+- **Official OpenMV `usbdbg` Binary Protocol & WebUSB DFU Firmware Flasher**: Implements OpenMV's USB VCP debug command frame protocol (`0x30` magic framing, 2-phase 6-byte USBDBG packets, `921600` baud with `12000000` fallback, `DTR=true / RTS=false`) for double-buffered 512 KB framebuffer capture, stdout streaming, 1-click `main.py` & `.tflite` flash deployment, and real-time GPIO/ADC/PWM/I2C/MicroSD RPCs. Includes a built-in **WebUSB ST DfuSe (AN3156) Firmware Flasher** (`Board → Flash OpenMV v4.4.1 (USB DFU)`) to flash the official WeAct `openmv.bin` onto Internal Flash (`0x08000000`) directly from Chrome/Edge, plus `OV5640`, `OV2640`, `OV7670 (0x76)`, and `OV7690` sensor support with `uv_swap` color-fix options for WeAct OV7670/OV2640 blue-tint panels.
 
-### Built-in Preset Catalog (20 Projects · 56/56 Blocks)
+### Built-in Preset Catalog (21 Projects · 56/56 Blocks)
 
 | # | Preset Project | Category | Key Blocks & Peripherals |
 | :-: | :--- | :--- | :--- |
-| **01** | Smart Edge TFLite Inspector | AI & Vision | `camera_input`, `image_preprocessor`, `tflite_inference`, `decision_logic`, `push_button`, `lcd_display`, `sd_card_storage`, `sd_card_mount`, `usb_vcp_debug`, `pwm_buzzer` |
-| **02** | Conveyor & Traffic FOMO Counting Line | Tracking & Analytics | `crop_resize`, `object_detection`, `object_tracker`, `counting_line`, `osd_annotator`, `lcd_display`, `sd_card_mount`, `pwm_buzzer` |
-| **03** | Restricted Polygon Zone Intrusion Alert | Tracking & Analytics | `object_detection`, `polygon_zone`, `signal_latch`, `onboard_led`, `pwm_buzzer`, `sd_card_storage`, `lcd_display` |
-| **04** | Biometric Face Detection & LBP Access Control | AI & Vision | `color_gamma_corr`, `face_detection`, `face_recognition`, `osd_annotator`, `threshold_comparator`, `gpio_pin`, `usb_vcp_debug` |
-| **05** | Real-Time MoveNet 17-Keypoint Pose Estimation | AI & Vision | `crop_resize`, `pose_estimation`, `osd_annotator`, `lcd_display`, `uart_serial`, `usb_vcp_debug` |
-| **06** | Industrial Defect Image Classification (QC) | AI & Vision | `spatial_filter`, `classification`, `threshold_comparator`, `osd_annotator`, `onboard_led`, `lcd_display` |
-| **07** | Autonomous Drivable Semantic Segmentation | AI & Vision | `crop_resize`, `semantic_segmentation`, `morphology_filter`, `lcd_display`, `uart_serial` |
-| **08** | Built-in Person Detector + MJPEG Event DVR | Security & Logging | `person_detector`, `signal_latch`, `mjpeg_recorder`, `onboard_led`, `lcd_display`, `usb_vcp_debug` |
-| **09** | Autonomous Line Follower (Regression + PID Servo) | Robotics & Control | `binary_threshold`, `morphology_filter`, `line_regression`, `pid_controller`, `servo_controller` (`PB0`), `uart_serial` |
-| **10** | AprilTag 6-DoF AGV Localization (CAN & UART) | Robotics & Control | `image_preprocessor`, `apriltag_detector`, `osd_annotator`, `can_bus`, `uart_serial`, `lcd_display` |
-| **11** | High-Speed QR & Barcode Warehouse Scanner | Industrial Inspection | `color_gamma_corr`, `code_scanner`, `decision_logic`, `osd_annotator`, `pwm_buzzer`, `onboard_led`, `uart_serial` |
-| **12** | LAB Multi-Color Blob Sorter & Tracker | Robotics & Control | `spatial_filter`, `blob_detector`, `object_tracker`, `decision_logic`, `gpio_pin`, `lcd_display` |
-| **13** | Drone Hover Stabilization — Optical Flow | Robotics & Control | `optical_flow`, `threshold_comparator`, `onboard_led`, `osd_annotator`, `can_bus`, `usb_vcp_debug` |
-| **14** | AGAST/FAST Keypoint Target Lock + SPI Bus | Tracking & Analytics | `keypoint_tracker`, `signal_latch`, `onboard_led`, `spi_device`, `lcd_display` |
-| **15** | PCB Fiducial Perspective Warp & Template Match | Industrial Inspection | `rotation_warp`, `template_matching`, `osd_annotator`, `gpio_pin`, `sd_card_storage`, `lcd_display` |
-| **16** | Smart Motion Diff Security Camera (MJPEG + JPG) | Security & Logging | `motion_diff`, `signal_latch`, `mjpeg_recorder`, `sd_card_storage`, `pwm_buzzer`, `lcd_display` |
-| **17** | Machine Vision Geometry Metrology Suite | Industrial Inspection | `canny_edges`, `find_lines`, `find_circles`, `find_rects`, `lcd_display`, `usb_vcp_debug` |
-| **18** | Periodic Time-Lapse Triggered Capture Station | Security & Logging | `timer_trigger`, `frame_grabber`, `color_gamma_corr`, `osd_annotator`, `sd_card_storage`, `onboard_led` |
-| **19** | Offline MicroSD Video & Reference Image Analyzer | Hardware & Peripherals | `video_reader`, `image_file_loader`, `image_preprocessor`, `blob_detector`, `lcd_display`, `sd_card_mount` |
-| **20** | Closed-Loop Sensor Fusion & Analog/Bus Lab | Hardware & Peripherals | `adc_input`, `i2c_sensor`, `push_button`, `timer_trigger`, `pid_controller`, `threshold_comparator`, `dac_output` (`PA4`), `servo_controller` (`PB0`), `can_bus`, `spi_device`, `sd_card_mount` |
+| **01** | Simple Camera to 0.96" LCD | AI & Vision | `camera_input`, `lcd_display` (`0.96" ST7735`, `PE10` BL Active-LOW, `ov7670_uv_swap`) |
+| **02** | Smart Edge TFLite Inspector | AI & Vision | `camera_input`, `image_preprocessor`, `tflite_inference`, `decision_logic`, `push_button`, `lcd_display`, `sd_card_storage`, `sd_card_mount`, `usb_vcp_debug`, `pwm_buzzer` |
+| **03** | Conveyor & Traffic FOMO Counting Line | Tracking & Analytics | `crop_resize`, `object_detection`, `object_tracker`, `counting_line`, `osd_annotator`, `lcd_display`, `sd_card_mount`, `pwm_buzzer` |
+| **04** | Restricted Polygon Zone Intrusion Alert | Tracking & Analytics | `object_detection`, `polygon_zone`, `signal_latch`, `onboard_led`, `pwm_buzzer`, `sd_card_storage`, `lcd_display` |
+| **05** | Biometric Face Detection & LBP Access Control | AI & Vision | `color_gamma_corr`, `face_detection`, `face_recognition`, `osd_annotator`, `threshold_comparator`, `gpio_pin`, `usb_vcp_debug` |
+| **06** | Real-Time MoveNet 17-Keypoint Pose Estimation | AI & Vision | `crop_resize`, `pose_estimation`, `osd_annotator`, `lcd_display`, `uart_serial` (`PD8/PD9`), `usb_vcp_debug` |
+| **07** | Industrial Defect Image Classification (QC) | AI & Vision | `spatial_filter`, `classification`, `threshold_comparator`, `osd_annotator`, `onboard_led`, `lcd_display` |
+| **08** | Autonomous Drivable Semantic Segmentation | AI & Vision | `crop_resize`, `semantic_segmentation`, `morphology_filter`, `lcd_display`, `uart_serial` |
+| **09** | Built-in Person Detector + MJPEG Event DVR | Security & Logging | `person_detector`, `signal_latch`, `mjpeg_recorder`, `onboard_led`, `lcd_display`, `usb_vcp_debug` |
+| **10** | Autonomous Line Follower (Regression + PID Servo) | Robotics & Control | `binary_threshold`, `morphology_filter`, `line_regression`, `pid_controller`, `servo_controller` (`PB0`), `uart_serial` |
+| **11** | AprilTag 6-DoF AGV Localization (CAN & UART) | Robotics & Control | `image_preprocessor`, `apriltag_detector`, `osd_annotator`, `can_bus`, `uart_serial`, `lcd_display` |
+| **12** | High-Speed QR & Barcode Warehouse Scanner | Industrial Inspection | `color_gamma_corr`, `code_scanner`, `decision_logic`, `osd_annotator`, `pwm_buzzer`, `onboard_led`, `uart_serial` |
+| **13** | LAB Multi-Color Blob Sorter & Tracker | Robotics & Control | `spatial_filter`, `blob_detector`, `object_tracker`, `decision_logic`, `gpio_pin`, `lcd_display` |
+| **14** | Drone Hover Stabilization — Optical Flow | Robotics & Control | `optical_flow`, `threshold_comparator`, `onboard_led`, `osd_annotator`, `can_bus`, `usb_vcp_debug` |
+| **15** | AGAST/FAST Keypoint Target Lock + SPI Bus | Tracking & Analytics | `keypoint_tracker`, `signal_latch`, `onboard_led`, `spi_device`, `lcd_display` |
+| **16** | PCB Fiducial Perspective Warp & Template Match | Industrial Inspection | `rotation_warp`, `template_matching`, `osd_annotator`, `gpio_pin`, `sd_card_storage`, `lcd_display` |
+| **17** | Smart Motion Diff Security Camera (MJPEG + JPG) | Security & Logging | `motion_diff`, `signal_latch`, `mjpeg_recorder`, `sd_card_storage`, `pwm_buzzer`, `lcd_display` |
+| **18** | Machine Vision Geometry Metrology Suite | Industrial Inspection | `canny_edges`, `find_lines`, `find_circles`, `find_rects`, `lcd_display`, `usb_vcp_debug` |
+| **19** | Periodic Time-Lapse Triggered Capture Station | Security & Logging | `timer_trigger`, `frame_grabber`, `color_gamma_corr`, `osd_annotator`, `sd_card_storage`, `onboard_led` |
+| **20** | Offline MicroSD Video & Reference Image Analyzer | Hardware & Peripherals | `video_reader`, `image_file_loader`, `image_preprocessor`, `blob_detector`, `lcd_display`, `sd_card_mount` |
+| **21** | Closed-Loop Sensor Fusion & Analog/Bus Lab | Hardware & Peripherals | `adc_input` (`PA0`), `i2c_sensor` (`PB8/PB9`), `push_button`, `timer_trigger`, `pid_controller`, `threshold_comparator`, `dac_output` (`PA5`), `servo_controller` (`PB0`), `can_bus`, `spi_device`, `sd_card_mount` |
 
 ---
 
@@ -101,11 +102,11 @@
 │   ├── screenshot-projects.png         # Server-Side SQLite Studio Projects Manager modal capture
 │   ├── screenshot-train-ml.png         # Full-screen TFLite Training & STM32H7 Optimizer capture
 │   ├── screenshot-ai-assistant.png     # Full-screen Visual Flow IDE + AI Pipeline Assistant capture
-│   └── screenshot-presets.png          # Full-screen 20 OpenMV Preset Projects Gallery capture
+│   └── screenshot-presets.png          # Full-screen 21 OpenMV Preset Projects Gallery capture
 ├── index.html                          # App entry HTML & font/meta configuration
 ├── metadata.json                       # App manifest & hardware permissions
 ├── package.json                        # Dependencies & full-stack dev/build/lint scripts
-├── server.ts                           # Express + Vite server, /api/projects/* CRUD & /api/ai/* endpoints
+├── server.ts                           # Express + Vite server, /api/projects/*, /api/firmware/* & /api/ai/* endpoints
 ├── server/
 │   └── projectsDb.ts                   # Node.js built-in node:sqlite project repository & schema bootstrap
 ├── tsconfig.json                       # TypeScript compiler configuration
@@ -126,7 +127,7 @@
     ├── data/
     │   ├── blockParamSchemas.ts        # Typed dropdowns, bounded numerics & STM32H743 pin schemas (56 blocks)
     │   ├── nodeCatalog.ts              # 56 OpenMV v4.4.1 node definitions & default topology
-    │   ├── projectPresets.ts           # 20 verified OpenMV v4.4.1 presets (56/56 block coverage + pin overrides)
+    │   ├── projectPresets.ts           # 21 verified OpenMV v4.4.1 presets (56/56 block coverage + pin overrides)
     │   └── stm32h743Pinout.ts          # WeAct STM32H743VIT6 2×21 dual-row pin definitions
     ├── compiler/
     │   ├── micropythonCompiler.ts      # Topological DAG validator & 1:1 OpenMV v4.4.1 MicroPython codegen
@@ -137,6 +138,7 @@
     │   └── tfliteSerializer.ts         # TFLite v3 FlatBuffer compiler, INT8 quantizer & H7 profiler
     ├── hardware/
     │   ├── openmvProtocol.ts           # OpenMV USBDBG binary protocol (921600 VCP), Raw REPL & flash deploy
+    │   ├── stm32DfuFlasher.ts          # WebUSB ST DfuSe (AN3156) OpenMV v4.4.1 firmware flasher
     │   ├── peripheralRpc.ts            # Live STM32H743 GPIO / ADC / PWM / I2C / SD & binary deploy RPCs
     │   ├── st7735TwinRenderer.ts       # Real-time 0.96" ST7735 160×80 SPI4 onboard LCD digital twin renderer
     │   └── visionProcessor.ts          # Real-time RGB histogram & overlay canvas pipeline
@@ -147,8 +149,9 @@
         ├── FlowCanvas.tsx              # Auto-fitting pan/zoom DAG editor & inline node controls
         ├── BlockPropertiesPanel.tsx    # Docked right-tab block inspector with typed dropdowns & pin sync
         ├── CodeEditorPanel.tsx         # Syntax-highlighted MicroPython editor, 1:1 line map & error guard
+        ├── FirmwareFlashModal.tsx      # WebUSB DFU OpenMV v4.4.1 firmware flasher modal for WeAct H743
         ├── MlTrainingStudio.tsx        # Edge Impulse + Teachable Machine TFLite training & optimizer UI
-        ├── PresetGalleryModal.tsx      # Searchable 20-preset gallery with 56/56 block coverage indicator
+        ├── PresetGalleryModal.tsx      # Searchable 21-preset gallery with 56/56 block coverage indicator
         ├── ProjectListModal.tsx        # Server-side SQLite project list, create, rename, duplicate & switch UI
         ├── AiAssistantPanel.tsx        # AI Pipeline & Hardware Assistant chat panel with action cards
         ├── ConsolePanel.tsx            # System Log, live Serial Monitor & graph/code problem diagnostics
@@ -164,7 +167,7 @@ flowchart TB
     subgraph UI["Frontend IDE Workspace (React 19 + TypeScript)"]
         direction LR
         PIN["PinoutPanel\nSTM32H743 2×21 Digital Twin\n+ 0.96″ ST7735 LCD Twin"]
-        LIB["NodeLibrary, Presets & Projects\n56 Blocks · 20 Presets · SQLite Projects"]
+        LIB["NodeLibrary, Presets & Projects\n56 Blocks · 21 Presets · SQLite Projects"]
         CANVAS["FlowCanvas\nInteractive DAG Editor"]
         PROPS["BlockPropertiesPanel\nTyped Dropdowns & Pin Sync"]
         CODE["CodeEditorPanel\nSyntax Highlighting, 1:1 Line Map\n& Unmapped Code Guard"]
@@ -232,9 +235,10 @@ flowchart TB
 
 ### Architecture Layers
 
-1. **Workspace UI Layer (`src/components/`)**: Multi-panel IDE layout combining the hardware pinout & 0.96" ST7735 LCD digital twin on the left, the searchable 56-block library + visual flow canvas (or Split/Code/`Train ML` views) + serial console in the center, modals for **Studio Projects (SQLite)** and the **20-Preset Gallery**, and dockable right panels for `Video Stream` | `Block Properties` and the **AI Pipeline Assistant**.
-2. **Server-Side Persistence & AI Backend (`server.ts`, `server/projectsDb.ts`, `src/api/projectsApi.ts`)**: Express server mounting Vite middleware in development and serving `dist/` in production while exposing:
+1. **Workspace UI Layer (`src/components/`)**: Multi-panel IDE layout combining the hardware pinout & 0.96" ST7735 LCD digital twin on the left, the searchable 56-block library + visual flow canvas (or Split/Code/`Train ML` views) + serial console in the center, modals for **Studio Projects (SQLite)**, **WebUSB DFU Firmware Flasher**, and the **21-Preset Gallery**, and dockable right panels for `Video Stream` | `Block Properties` and the **AI Pipeline Assistant**.
+2. **Server-Side Persistence, Firmware Proxy & AI Backend (`server.ts`, `server/projectsDb.ts`, `src/api/projectsApi.ts`)**: Express server mounting Vite middleware in development and serving `dist/` in production while exposing:
    - **Project Persistence (`node:sqlite` → `data/studio.db`)**: `GET /api/projects`, `GET /api/projects/active`, `GET /api/projects/:id`, `POST /api/projects`, `PUT /api/projects/:id`, `POST /api/projects/:id/activate`, `POST /api/projects/:id/duplicate`, `DELETE /api/projects/:id`, and `GET /api/health`.
+   - **WeAct STM32H743 Firmware Fetch & Cache**: `GET /api/firmware/weact-h743`, `POST /api/firmware/weact-h743/prepare`, `GET /api/firmware/weact-h743/download` to proxy and SHA-256/CRC32 verify the official OpenMV v4.4.1 `openmv.bin`.
    - **AI Pipeline Assistant (`@google/genai`)**: `POST /api/ai/chat` and `GET /api/ai/health` with structured action schemas and server-only `GEMINI_API_KEY` handling.
 3. **Knowledge Graph, Typed Schemas & Presets (`src/ai/studioKnowledge.ts`, `src/data/blockParamSchemas.ts`, `src/data/projectPresets.ts`)**: Encodes all 56 OpenMV v4.4.1 blocks, port compatibility rules, typed parameter dropdown/pin schemas, and WeAct STM32H743VIT6 hardware specs, paired with a deterministic topological column auto-layout engine (`materializeAiFlowGraph`).
 4. **1:1 Compilation, Syntax Highlighting & Custom-Code Guard (`src/compiler/`, `src/utils/micropythonSyntax.ts`)**:

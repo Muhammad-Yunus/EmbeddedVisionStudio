@@ -1087,6 +1087,42 @@ export class OpenMVSerialDriver {
     });
   }
 
+  /**
+   * Reboots a running OpenMV / MicroPython STM32H743 board directly into USB DFU bootloader
+   * (`machine.bootloader()` / `pyb.bootloader()`), then closes the active Web Serial port cleanly.
+   */
+  public async enterDfuBootloader(): Promise<void> {
+    if (!this.isConnected()) {
+      throw new Error('Serial board is not connected.');
+    }
+    const bootloaderPy = [
+      'import time',
+      'time.sleep_ms(120)',
+      'try:',
+      '    import machine',
+      '    machine.bootloader()',
+      'except Exception:',
+      '    import pyb',
+      '    pyb.bootloader()',
+    ].join('\n');
+
+    if (this.mode === 'openmv-vcp') {
+      await this.enqueue(async () => {
+        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+        await new Promise((r) => setTimeout(r, 80));
+        const bytes = new TextEncoder().encode(bootloaderPy);
+        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
+        await new Promise((r) => setTimeout(r, 10));
+        await this.writeRaw(bytes);
+      });
+    } else {
+      await this.execReplPasteScript(bootloaderPy);
+    }
+
+    await new Promise((r) => setTimeout(r, 250));
+    await this.disconnect().catch(() => {});
+  }
+
   public async pollTxBuffer(): Promise<string> {
     return this.enqueue(async () => this.pollTxBufferUnlocked());
   }

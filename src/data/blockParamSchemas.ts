@@ -111,6 +111,7 @@ export const CAN_BUS_PINS: Record<number, string[]> = {
 
 export const CAMERA_FRAMESIZE_OPTIONS: SelectOption[] = [
   { value: 'QQVGA', label: 'QQVGA (160×120)' },
+  { value: 'HQQVGA', label: 'HQQVGA (160×80 Native 0.96" LCD)' },
   { value: 'QVGA', label: 'QVGA (320×240)' },
   { value: 'VGA', label: 'VGA (640×480)' },
   { value: 'HQVGA', label: 'HQVGA (240×160)' },
@@ -119,8 +120,8 @@ export const CAMERA_FRAMESIZE_OPTIONS: SelectOption[] = [
   { value: 'CIF', label: 'CIF (352×288)' },
   { value: 'B64X64', label: 'B64X64 (64×64 ML)' },
   { value: 'B128X128', label: 'B128X128 (128×128 ML)' },
-  { value: 'B160X120', label: 'B160X120 (160×120)' },
-  { value: 'B320X240', label: 'B320X240 (320×240)' },
+  { value: 'B160X160', label: 'B160X160 (160×160 ML)' },
+  { value: 'B320X320', label: 'B320X320 (320×320 ML)' },
   { value: 'LCD', label: 'LCD (128×160)' },
 ];
 
@@ -205,6 +206,15 @@ const GLOBAL_PARAM_SELECTS: Record<string, SelectParamSpec> = {
   pixformat: {
     valueType: 'string',
     options: CAMERA_PIXFORMAT_OPTIONS,
+  },
+  colorFix: {
+    valueType: 'string',
+    options: [
+      { value: 'ov7670_uv_swap', label: 'OV7670 Fix Blue/R↔B (COM13 UV-Swap 0xC1)' },
+      { value: 'ov7670_mtx_rb', label: 'OV7670 Fix Blue/R↔B (Matrix R↔B Swap)' },
+      { value: 'ov7670_byte_swap', label: 'OV7670 RGB565 Byte-Swap (TSLB 0x0C)' },
+      { value: 'none', label: 'None (Standard OpenMV Default)' },
+    ],
   },
   filter: {
     valueType: 'string',
@@ -385,10 +395,9 @@ const GLOBAL_PARAM_SELECTS: Record<string, SelectParamSpec> = {
   resolutionBits: {
     valueType: 'number',
     options: [
-      { value: 8, label: '8-bit (0–255)' },
-      { value: 10, label: '10-bit (0–1023)' },
-      { value: 12, label: '12-bit (0–4095, Standard pyb.ADC)' },
-      { value: 16, label: '16-bit (0–65535, Oversampled)' },
+      { value: 12, label: '12-bit Native STM32 pyb.ADC (0–4095 → 0–3300 mV)' },
+      { value: 10, label: '10-bit Quantized mV Step (3.2 mV step)' },
+      { value: 8, label: '8-bit Coarse mV Step (12.9 mV step)' },
     ],
   },
   bits: {

@@ -59,20 +59,37 @@ function safeIntLiteralStr(val: unknown, fallback: string): string {
 }
 
 const VALID_PIXFORMATS = new Set(['RGB565', 'GRAYSCALE', 'BAYER', 'JPEG']);
+// Exact FRAMESIZE constants verified against OpenMV v4.4.1 src/omv/modules/py_sensor.c
+const FRAMESIZE_ALIASES: Record<string, string> = {
+  B160X120: 'QQVGA',
+  B320X240: 'QVGA',
+  B240X240: 'B320X320',
+};
 const VALID_FRAMESIZES = new Set([
+  'QQQQVGA',
   'QQQVGA',
   'QQVGA',
+  'HQQVGA',
+  'HQVGA',
   'QVGA',
   'VGA',
   'SVGA',
   'XGA',
+  'SXGA',
+  'UXGA',
   'QQCIF',
   'QCIF',
   'CIF',
+  'B64X32',
+  'B64X64',
+  'B128X64',
   'B128X128',
-  'B240X240',
+  'B160X160',
   'B320X320',
+  'LCD',
+  'QQVGA2',
   'HD',
+  'FHD',
   'WQXGA2',
 ]);
 const PY_MODULE_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -153,6 +170,7 @@ export function compileFlowGraphToMicroPython(
   }
 
   const incomingByPort = new Map<string, FlowEdge[]>();
+  const outPortConsumers = new Map<string, number>();
 
   for (const edge of edges) {
     if (!nodeById.has(edge.sourceNodeId) || !nodeById.has(edge.targetNodeId)) {
@@ -170,6 +188,9 @@ export function compileFlowGraphToMicroPython(
     const list = incomingByPort.get(key) ?? [];
     list.push(edge);
     incomingByPort.set(key, list);
+
+    const outKey = `${edge.sourceNodeId}:${edge.sourcePortId}`;
+    outPortConsumers.set(outKey, (outPortConsumers.get(outKey) ?? 0) + 1);
   }
 
   const queue: string[] = [];
@@ -325,6 +346,34 @@ export function compileFlowGraphToMicroPython(
     if (!incoming || incoming.length === 0) return fallbackExpr;
     const edge = incoming[incoming.length - 1];
     return outVar(edge.sourceNodeId, edge.sourcePortId);
+  };
+
+  const isInputPortShared = (nodeId: string, portId: string): boolean => {
+    const incoming = incomingByPort.get(`${nodeId}:${portId}`);
+    if (!incoming || incoming.length === 0) return false;
+    const edge = incoming[incoming.length - 1];
+    return (outPortConsumers.get(`${edge.sourceNodeId}:${edge.sourcePortId}`) ?? 1) > 1;
+  };
+
+  const pushMutatingImageRef = (
+    nodeId: string,
+    portId: string,
+    targetVar: string,
+    bodyLines: string[]
+  ): void => {
+    const imgIn = resolveInput(nodeId, portId, 'None');
+    if (imgIn === 'None') {
+      bodyLines.push(`    ${targetVar} = None`);
+      return;
+    }
+    if (isInputPortShared(nodeId, portId)) {
+      bodyLines.push(`    try:`);
+      bodyLines.push(`        ${targetVar} = ${imgIn}.copy() if ${imgIn} is not None else None`);
+      bodyLines.push(`    except Exception:`);
+      bodyLines.push(`        ${targetVar} = ${imgIn}`);
+    } else {
+      bodyLines.push(`    ${targetVar} = ${imgIn}`);
+    }
   };
 
   // 4. Compute exact required OpenMV 4.4.1 MicroPython imports
@@ -626,10 +675,16 @@ export function compileFlowGraphToMicroPython(
 
     switch (node.type) {
       case 'camera_input': {
-        const sensorName = sanitizeComment(node.params.sensor ?? 'OV5640') || 'OV5640';
+        const sensorName = sanitizeComment(node.params.sensor ?? 'OV7670') || 'OV7670';
         const pixformat = safeEnumIdent(node.params.pixformat, 'RGB565', VALID_PIXFORMATS);
-        const framesize = safeEnumIdent(node.params.framesize, 'QQVGA', VALID_FRAMESIZES);
+        const rawFs = safeEnumIdent(node.params.framesize, 'QQVGA');
+        const mappedFs = FRAMESIZE_ALIASES[rawFs] ?? rawFs;
+        const framesize = VALID_FRAMESIZES.has(mappedFs) ? mappedFs : 'QQVGA';
         const autoGain = pyBool(node.params.autoGain, true);
+        const autoWhitebal = pyBool(node.params.autoWhitebal, true);
+        const vflip = pyBool(node.params.vflip, false);
+        const hmirror = pyBool(node.params.hmirror, false);
+        const colorFix = String(node.params.colorFix ?? 'ov7670_uv_swap');
         initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} — Sensor: ${sensorName})`);
         initChunk.push('sensor.reset()');
         initChunk.push(`sensor.set_pixformat(sensor.${pixformat})`);
@@ -639,11 +694,37 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('        sensor.set_framebuffers(1)');
         initChunk.push('except Exception:');
         initChunk.push('    pass');
-        if (node.params.vflip) initChunk.push('sensor.set_vflip(True)');
-        if (node.params.hmirror) initChunk.push('sensor.set_hmirror(True)');
+        if (colorFix === 'ov7670_uv_swap') {
+          initChunk.push('try:');
+          initChunk.push('    if sensor.get_id() == 0x76:');
+          initChunk.push('        sensor.__write_reg(0x3D, 0xC1)');
+          initChunk.push('except Exception:');
+          initChunk.push('    pass');
+        } else if (colorFix === 'ov7670_mtx_rb') {
+          initChunk.push('try:');
+          initChunk.push('    if sensor.get_id() == 0x76:');
+          initChunk.push('        for _r, _v in ((0x3D, 0xC0), (0x4F, 0x3D), (0x50, 0xA7), (0x51, 0xE4), (0x52, 0xB3), (0x53, 0xB3), (0x54, 0x00), (0x58, 0xB3)):');
+          initChunk.push('            sensor.__write_reg(_r, _v)');
+          initChunk.push('except Exception:');
+          initChunk.push('    pass');
+        } else if (colorFix === 'ov7670_byte_swap') {
+          initChunk.push('try:');
+          initChunk.push('    if sensor.get_id() == 0x76:');
+          initChunk.push('        sensor.__write_reg(0x3A, 0x0C)');
+          initChunk.push('except Exception:');
+          initChunk.push('    pass');
+        }
+        initChunk.push('try:');
+        initChunk.push(`    sensor.set_vflip(${vflip})`);
+        initChunk.push(`    sensor.set_hmirror(${hmirror})`);
+        initChunk.push('except Exception:');
+        initChunk.push('    pass');
         initChunk.push('sensor.skip_frames(time=2000)');
-        initChunk.push(`sensor.set_auto_gain(${autoGain})`);
-        initChunk.push('sensor.set_auto_whitebal(False)');
+        initChunk.push('try:');
+        initChunk.push(`    sensor.set_auto_gain(${autoGain})`);
+        initChunk.push(`    sensor.set_auto_whitebal(${autoWhitebal})`);
+        initChunk.push('except Exception:');
+        initChunk.push('    pass');
         initChunk.push(`print(${pyStr(`[EVS] Camera ${sensorName} ready — streaming frames`)})`);
         sensorAlreadyInit = true;
         break;
@@ -806,7 +887,9 @@ export function compileFlowGraphToMicroPython(
         const w = pyNum(node.params.width, 160);
         const h = pyNum(node.params.height, 80);
         const rot = ((Math.round(pyNum(node.params.rotation, 1)) % 4) + 4) % 4;
-        const blVal = node.params.backlight === false ? 0 : 1;
+        const bgr = pyBool(node.params.bgr, true);
+        // On WeAct STM32H743VIT6, PE10 ST7735 backlight is Active-LOW (0 = ON, 1 = OFF)
+        const blPinVal = node.params.backlight === false ? 1 : 0;
         const rotHintExpr =
           rot === 3
             ? '(image.HMIRROR | image.VFLIP)'
@@ -816,24 +899,27 @@ export function compileFlowGraphToMicroPython(
                 ? '(image.TRANSPOSE | image.HMIRROR | image.VFLIP)'
                 : '0';
         initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} — 0.96" ST7735 ${w}x${h} rot=${rot} ${sanitizeComment(node.params.spiBus ?? 'SPI4')})`);
-        initChunk.push(`lcd_bl_${v} = _open_pin("PE10", pyb.Pin.OUT_PP)`);
-        initChunk.push(`lcd_bl_${v}.value(${blVal})`);
         initChunk.push(`lcd_hint_${v} = ${rotHintExpr}`);
         initChunk.push(`lcd_${v} = None`);
         initChunk.push(`try:`);
-        initChunk.push(`    import display as _disp_${v}`);
-        initChunk.push(`    lcd_${v} = _disp_${v}.SPIDisplay(width=${w}, height=${h}, bgr=True)`);
-        initChunk.push(`except Exception:`);
+        initChunk.push(`    import lcd as _lcd_${v}`);
         initChunk.push(`    try:`);
-        initChunk.push(`        import lcd as _lcd_${v}`);
+        initChunk.push(`        _lcd_${v}.init(type=2, bgr=${bgr})`);
+        initChunk.push(`    except Exception:`);
         initChunk.push(`        try:`);
-        initChunk.push(`            _lcd_${v}.init(type=1)`);
+        initChunk.push(`            _lcd_${v}.init(type=2)`);
         initChunk.push(`        except Exception:`);
         initChunk.push(`            _lcd_${v}.init()`);
-        initChunk.push(`        lcd_${v} = _lcd_${v}`);
+        initChunk.push(`    lcd_${v} = _lcd_${v}`);
+        initChunk.push(`except Exception:`);
+        initChunk.push(`    try:`);
+        initChunk.push(`        import display as _disp_${v}`);
+        initChunk.push(`        lcd_${v} = _disp_${v}.SPIDisplay(width=${w}, height=${h}, bgr=${bgr})`);
         initChunk.push(`    except Exception as _lcd_err:`);
         initChunk.push(`        print("ST7735 LCD init skipped:", _lcd_err)`);
-        initChunk.push(`lcd_canvas_${v} = _alloc_rgb565_canvas(${w}, ${h})`);
+        initChunk.push(`lcd_bl_${v} = _open_pin("PE10", pyb.Pin.OUT_PP)`);
+        initChunk.push(`lcd_bl_${v}.value(${blPinVal})`);
+        initChunk.push(`lcd_canvas_${v} = None`);
         break;
       }
       case 'osd_annotator': {
@@ -1032,11 +1118,10 @@ export function compileFlowGraphToMicroPython(
 
       // --- AI & DEEP LEARNING (OpenMV 4.4.1 tf + Haar/LBP) ---
       case 'tflite_inference': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detOut = outVar(node.id, 'detections');
         const annOut = outVar(node.id, 'annotated');
         const minConf = pyNum(node.params.minConfidence, 0.7);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${detOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        if net_${v} is not None:`);
@@ -1055,11 +1140,10 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'object_detection': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detOut = outVar(node.id, 'detections');
         const annOut = outVar(node.id, 'annotated');
         const thresh = pyNum(node.params.threshold, 0.6);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${detOut} = []`);
         body.push(`    if ${annOut} is not None and net_${v} is not None:`);
         body.push(`        for _ci, _dl in enumerate(net_${v}.detect(${annOut}, thresholds=[(math.ceil(${thresh} * 255), 255)])):`);
@@ -1074,7 +1158,6 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'classification': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const clsOut = outVar(node.id, 'class_out');
         const scoreOut = outVar(node.id, 'confidence');
         const annOut = outVar(node.id, 'annotated');
@@ -1083,7 +1166,7 @@ export function compileFlowGraphToMicroPython(
         const useMultiScale = rawScaleMul > 0 && rawScaleMul < 1.0;
         const minScaleExpr = useMultiScale ? '0.5' : '1.0';
         const scaleMulExpr = useMultiScale ? String(rawScaleMul) : String(Math.max(0.1, Math.min(0.99, rawScaleMul || 0.8)));
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${clsOut}, ${scoreOut} = "unknown", 0.0`);
         body.push(`    if ${annOut} is not None and net_${v} is not None:`);
         body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=${minScaleExpr}, scale_mul=${scaleMulExpr}, x_overlap=0.5, y_overlap=0.5):`);
@@ -1095,13 +1178,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'face_detection': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const facesOut = outVar(node.id, 'faces');
         const annOut = outVar(node.id, 'annotated');
         const engine = String(node.params.engine ?? 'haar_frontalface');
         const thresh = pyNum(node.params.threshold, 0.75);
         const scale = pyNum(node.params.scaleFactor, 1.25);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${facesOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         if (engine === 'fomo_face_detection') {
@@ -1122,13 +1204,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'face_recognition': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const facesIn = resolveInput(node.id, 'faces', '[]');
         const idOut = outVar(node.id, 'identity');
         const distOut = outVar(node.id, 'distance');
         const annOut = outVar(node.id, 'annotated');
         const maxDist = pyNum(node.params.maxDistance, 5000);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${idOut}, ${distOut} = "unknown", 999999`);
         body.push(`    if ${annOut} is not None and len(lbp_db_${v}) > 0:`);
         body.push(`        if ${annOut}.bpp() != 1:`);
@@ -1147,13 +1228,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'pose_estimation': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const kpOut = outVar(node.id, 'keypoints');
         const annOut = outVar(node.id, 'annotated');
         const minScore = pyNum(node.params.minScore, 0.35);
         const outputFormat = String(node.params.outputFormat ?? 'movenet_17');
         const skeletonPreset = String(node.params.skeletonPreset ?? 'coco_17');
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${kpOut} = []`);
         body.push(`    if ${annOut} is not None and net_${v} is not None:`);
         body.push(`        _w_${v}, _h_${v} = ${annOut}.width(), ${annOut}.height()`);
@@ -1215,12 +1295,11 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'person_detector': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detOut = outVar(node.id, 'detected');
         const scoreOut = outVar(node.id, 'score');
         const annOut = outVar(node.id, 'annotated');
         const minConf = pyNum(node.params.minConfidence, 0.65);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${detOut}, ${scoreOut} = False, 0.0`);
         body.push(`    if ${annOut} is not None and net_${v} is not None:`);
         body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
@@ -1234,12 +1313,11 @@ export function compileFlowGraphToMicroPython(
 
       // --- TRACKING & ANALYTICS ---
       case 'object_tracker': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detsIn = resolveInput(node.id, 'detections', '[]');
         const tracksOut = outVar(node.id, 'tracks');
         const cntOut = outVar(node.id, 'count');
         const annOut = outVar(node.id, 'annotated');
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${tracksOut} = tracker_${v}.update(${detsIn})`);
         body.push(`    ${cntOut} = len(${tracksOut})`);
         if (node.params.drawTrails !== false) {
@@ -1252,14 +1330,13 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'counting_line': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const tracksIn = resolveInput(node.id, 'tracks', '[]');
         const totOut = outVar(node.id, 'total');
         const crossedOut = outVar(node.id, 'crossed');
         const statsOut = outVar(node.id, 'stats');
         const annOut = outVar(node.id, 'annotated');
         const dir = String(node.params.direction ?? 'BOTH');
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${crossedOut} = False`);
         body.push(`    _x1, _y1, _x2, _y2 = line_${v}`);
         body.push(`    for _t in ${tracksIn}:`);
@@ -1286,14 +1363,13 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'polygon_zone': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detsIn = resolveInput(node.id, 'detections', '[]');
         const cntOut = outVar(node.id, 'in_zone');
         const alertOut = outVar(node.id, 'intrusion');
         const insideOut = outVar(node.id, 'inside_objs');
         const annOut = outVar(node.id, 'annotated');
         const alertThresh = pyNum(node.params.alertThreshold, 1);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${insideOut} = []`);
         body.push(`    for _o in ${detsIn}:`);
         body.push(`        if isinstance(_o, dict) and "cx" in _o and "cy" in _o and _point_in_poly(_o["cx"], _o["cy"], poly_${v}):`);
@@ -1311,13 +1387,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'blob_detector': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const detOut = outVar(node.id, 'detections');
         const annOut = outVar(node.id, 'annotated');
         const pxThresh = pyNum(node.params.pixelsThreshold, 100);
         const areaThresh = pyNum(node.params.areaThreshold, 100);
         const merge = pyBool(node.params.merge, true);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${detOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(
@@ -1329,13 +1404,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'optical_flow': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const vecOut = outVar(node.id, 'vector');
         const spdOut = outVar(node.id, 'speed');
         const annOut = outVar(node.id, 'annotated');
         const minResp = pyNum(node.params.minResponse, 0.1);
         const scaleVec = pyNum(node.params.scaleVector, 4.0);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${vecOut}, ${spdOut} = {"dx": 0.0, "dy": 0.0, "resp": 0.0}, 0.0`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        if prev_frame_${v} is None:`);
@@ -1345,23 +1419,25 @@ export function compileFlowGraphToMicroPython(
         body.push(`            except Exception:`);
         body.push(`                prev_frame_${v} = ${annOut}.copy()`);
         body.push(`        else:`);
-        body.push(`            _disp = prev_frame_${v}.find_displacement(${annOut})`);
-        body.push(`            if _disp.response() >= ${minResp}:`);
-        body.push(`                _dx, _dy = _disp.x_translation(), _disp.y_translation()`);
-        body.push(`                ${spdOut} = math.sqrt(_dx * _dx + _dy * _dy)`);
-        body.push(`                ${vecOut} = {"dx": round(_dx, 2), "dy": round(_dy, 2), "resp": round(_disp.response(), 2)}`);
-        body.push(`                _cx, _cy = ${annOut}.width() // 2, ${annOut}.height() // 2`);
-        body.push(`                ${annOut}.draw_arrow(_cx, _cy, int(_cx + _dx * ${scaleVec}), int(_cy + _dy * ${scaleVec}), color=(0, 255, 255))`);
-        body.push(`            prev_frame_${v}.replace(${annOut})`);
+        body.push(`            try:`);
+        body.push(`                _disp = prev_frame_${v}.find_displacement(${annOut})`);
+        body.push(`                if _disp.response() >= ${minResp}:`);
+        body.push(`                    _dx, _dy = _disp.x_translation(), _disp.y_translation()`);
+        body.push(`                    ${spdOut} = math.sqrt(_dx * _dx + _dy * _dy)`);
+        body.push(`                    ${vecOut} = {"dx": round(_dx, 2), "dy": round(_dy, 2), "resp": round(_disp.response(), 2)}`);
+        body.push(`                    _cx, _cy = ${annOut}.width() // 2, ${annOut}.height() // 2`);
+        body.push(`                    ${annOut}.draw_arrow(_cx, _cy, int(_cx + _dx * ${scaleVec}), int(_cy + _dy * ${scaleVec}), color=(0, 255, 255))`);
+        body.push(`                prev_frame_${v}.replace(${annOut})`);
+        body.push(`            except Exception:`);
+        body.push(`                pass`);
         break;
       }
       case 'keypoint_tracker': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const matchOut = outVar(node.id, 'match');
         const lockedOut = outVar(node.id, 'matched');
         const annOut = outVar(node.id, 'annotated');
         const detMode = String(node.params.cornerDetector ?? 'CORNER_AGAST') === 'CORNER_FAST' ? 'CORNER_FAST' : 'CORNER_AGAST';
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${matchOut}, ${lockedOut} = [], False`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        if ${annOut}.bpp() != 1:`);
@@ -1379,21 +1455,23 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'template_matching': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const rectOut = outVar(node.id, 'rect');
         const foundOut = outVar(node.id, 'found');
         const annOut = outVar(node.id, 'annotated');
         const searchMode = String(node.params.searchMode ?? 'SEARCH_EX') === 'SEARCH_DS' ? 'SEARCH_DS' : 'SEARCH_EX';
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${rectOut}, ${foundOut} = [], False`);
         body.push(`    if ${annOut} is not None and tpl_${v} is not None:`);
         body.push(`        if ${annOut}.bpp() != 1:`);
         body.push(`            ${annOut}.to_grayscale()`);
-        body.push(`        _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${Math.max(1, Math.round(pyNum(node.params.step, 4)))}, search=image.${searchMode})`);
-        body.push(`        if _r:`);
-        body.push(`            ${foundOut} = True`);
-        body.push(`            ${annOut}.draw_rectangle(_r, color=255)`);
-        body.push(`            ${rectOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+        body.push(`        try:`);
+        body.push(`            _r = ${annOut}.find_template(tpl_${v}, ${pyNum(node.params.threshold, 0.7)}, step=${Math.max(1, Math.round(pyNum(node.params.step, 4)))}, search=image.${searchMode})`);
+        body.push(`            if _r:`);
+        body.push(`                ${foundOut} = True`);
+        body.push(`                ${annOut}.draw_rectangle(_r, color=255)`);
+        body.push(`                ${rectOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+        body.push(`        except Exception:`);
+        body.push(`            pass`);
         break;
       }
       case 'motion_diff': {
@@ -1405,33 +1483,35 @@ export function compileFlowGraphToMicroPython(
         const alpha = pyNum(node.params.bgBlendAlpha, 0.05);
         const minArea = pyNum(node.params.minArea, 80);
         const labLo = Math.max(0, Math.min(100, Math.round((trigT * 2 * 100) / 255)));
-        body.push(`    ${diffOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', diffOut, body);
         body.push(`    ${motOut}, ${regOut} = False, []`);
-        body.push(`    if ${imgIn} is not None:`);
+        body.push(`    if ${diffOut} is not None:`);
         body.push(`        if bg_img_${v} is None:`);
         body.push(`            try:`);
-        body.push(`                bg_img_${v} = sensor.alloc_extra_fb(${imgIn}.width(), ${imgIn}.height(), ${imgIn}.format())`);
-        body.push(`                bg_img_${v}.replace(${imgIn})`);
+        body.push(`                bg_img_${v} = sensor.alloc_extra_fb(${diffOut}.width(), ${diffOut}.height(), ${diffOut}.format())`);
+        body.push(`                bg_img_${v}.replace(${diffOut})`);
         body.push(`            except Exception:`);
-        body.push(`                bg_img_${v} = ${imgIn}.copy()`);
+        body.push(`                bg_img_${v} = ${diffOut}.copy()`);
         body.push(`        else:`);
-        body.push(`            bg_img_${v}.blend(${imgIn}, alpha=${Math.max(1, Math.min(255, Math.round(alpha * 256)))})`);
-        body.push(`            ${diffOut}.difference(bg_img_${v})`);
-        body.push(`            _st = ${diffOut}.get_statistics()`);
-        body.push(`            ${motOut} = (_st.l_mean() >= ${trigT})`);
-        body.push(`            if ${motOut}:`);
-        body.push(`                _mth_${v} = [(${trigT * 2}, 255)] if ${diffOut}.bpp() == 1 else [(${labLo}, 100, -128, 127, -128, 127)]`);
-        body.push(`                for _b in ${diffOut}.find_blobs(_mth_${v}, area_threshold=${minArea}, merge=True):`);
-        body.push(`                    ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        body.push(`            try:`);
+        body.push(`                bg_img_${v}.blend(${imgIn}, alpha=${Math.max(1, Math.min(255, Math.round(alpha * 256)))})`);
+        body.push(`                ${diffOut}.difference(bg_img_${v})`);
+        body.push(`                _st = ${diffOut}.get_statistics()`);
+        body.push(`                ${motOut} = (_st.l_mean() >= ${trigT})`);
+        body.push(`                if ${motOut}:`);
+        body.push(`                    _mth_${v} = [(${trigT * 2}, 255)] if ${diffOut}.bpp() == 1 else [(${labLo}, 100, -128, 127, -128, 127)]`);
+        body.push(`                    for _b in ${diffOut}.find_blobs(_mth_${v}, area_threshold=${minArea}, merge=True):`);
+        body.push(`                        ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        body.push(`            except Exception:`);
+        body.push(`                pass`);
         break;
       }
 
       // --- IMAGE PROCESSING ---
       case 'image_preprocessor': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
         const filter = String(node.params.filter ?? 'lens_corr');
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         if (filter === 'lens_corr') {
           body.push(`        ${imgOut}.lens_corr(${pyNum(node.params.strength, 1.4)})`);
@@ -1448,13 +1528,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'binary_threshold': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
         const minV = pyNum(node.params.minVal, 100);
         const maxV = pyNum(node.params.maxVal, 255);
         const labMin = Math.max(0, Math.min(100, Math.round((minV * 100) / 255)));
         const labMax = Math.max(0, Math.min(100, Math.round((maxV * 100) / 255)));
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         body.push(`        _bth_${v} = [(${minV}, ${maxV})] if ${imgOut}.bpp() == 1 else [(${labMin}, ${labMax}, -128, 127, -128, 127)]`);
         body.push(
@@ -1463,21 +1542,19 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'morphology_filter': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
         const op = String(node.params.operation ?? 'open');
         const safeOp = ['erode', 'dilate', 'open', 'close'].includes(op) ? op : 'open';
         const k = Math.max(1, Math.min(3, Math.round(pyNum(node.params.kernelSize, 1))));
         const t = pyNum(node.params.threshold, 2);
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         body.push(`        ${imgOut}.${safeOp}(${k}, threshold=${t})`);
         break;
       }
       case 'canny_edges': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         if (node.params.convertGray !== false) {
           body.push(`        ${imgOut}.to_grayscale()`);
@@ -1488,11 +1565,10 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'spatial_filter': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
         const method = String(node.params.method ?? 'gaussian');
         const k = Math.max(1, Math.min(3, Math.round(pyNum(node.params.kernelSize, 1))));
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         if (method === 'median') {
           body.push(`        ${imgOut}.median(${k})`);
@@ -1508,9 +1584,8 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'color_gamma_corr': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         body.push(
           `        ${imgOut}.gamma_corr(gamma=${pyNum(node.params.gamma, 1.0)}, contrast=${pyNum(node.params.contrast, 1.15)}, brightness=${pyNum(node.params.brightness, 0.0)})`
@@ -1521,9 +1596,8 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'rotation_warp': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is not None:`);
         body.push(
           `        ${imgOut}.rotation_corr(x_rotation=${pyNum(node.params.xRotDeg, 0)}, y_rotation=${pyNum(node.params.yRotDeg, 0)}, z_rotation=${pyNum(node.params.zRotDeg, 0)}, zoom=${pyNum(node.params.zoom, 1.0)})`
@@ -1533,17 +1607,18 @@ export function compileFlowGraphToMicroPython(
       case 'crop_resize': {
         const imgIn = resolveInput(node.id, 'image', 'None');
         const imgOut = outVar(node.id, 'image');
+        const sharedSource = isInputPortShared(node.id, 'image');
         const targetW = Math.max(8, Math.round(pyNum(node.params.width, 96)));
         const targetH = Math.max(8, Math.round(pyNum(node.params.height, 96)));
         const roiTuple = parseIntTuple(node.params.roi, 4, [0, 0, 160, 120]);
         const keepAspect = node.params.keepAspect !== false;
-        body.push(`    ${imgOut} = ${imgIn}`);
-        body.push(`    if ${imgOut} is not None:`);
+        body.push(`    ${imgOut} = None`);
+        body.push(`    if ${imgIn} is not None:`);
         body.push(`        _rx_${v}, _ry_${v}, _rw_${v}, _rh_${v} = ${roiTuple}`);
-        body.push(`        _rx_${v} = max(0, min(${imgOut}.width() - 1, _rx_${v}))`);
-        body.push(`        _ry_${v} = max(0, min(${imgOut}.height() - 1, _ry_${v}))`);
-        body.push(`        _rw_${v} = max(1, min(${imgOut}.width() - _rx_${v}, _rw_${v}))`);
-        body.push(`        _rh_${v} = max(1, min(${imgOut}.height() - _ry_${v}, _rh_${v}))`);
+        body.push(`        _rx_${v} = max(0, min(${imgIn}.width() - 1, _rx_${v}))`);
+        body.push(`        _ry_${v} = max(0, min(${imgIn}.height() - 1, _ry_${v}))`);
+        body.push(`        _rw_${v} = max(1, min(${imgIn}.width() - _rx_${v}, _rw_${v}))`);
+        body.push(`        _rh_${v} = max(1, min(${imgIn}.height() - _ry_${v}, _rh_${v}))`);
         if (keepAspect) {
           body.push(`        if _rw_${v} * ${targetH} > _rh_${v} * ${targetW}:`);
           body.push(`            _nw_${v} = max(1, (_rh_${v} * ${targetW}) // ${targetH})`);
@@ -1554,16 +1629,22 @@ export function compileFlowGraphToMicroPython(
           body.push(`            _ry_${v} += (_rh_${v} - _nh_${v}) // 2`);
           body.push(`            _rh_${v} = _nh_${v}`);
         }
-        body.push(`        ${imgOut}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}))`);
+        if (sharedSource) {
+          body.push(`        try:`);
+          body.push(`            ${imgOut} = ${imgIn}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}), copy=True)`);
+          body.push(`        except Exception:`);
+          body.push(`            ${imgOut} = ${imgIn}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}))`);
+        } else {
+          body.push(`        ${imgOut} = ${imgIn}.scale(x_size=${targetW}, y_size=${targetH}, roi=(_rx_${v}, _ry_${v}, _rw_${v}, _rh_${v}))`);
+        }
         break;
       }
       case 'find_lines': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const linesOut = outVar(node.id, 'lines');
         const annOut = outVar(node.id, 'annotated');
         const mode = String(node.params.mode ?? 'line_segments');
         const threshold = pyNum(node.params.threshold, 1000);
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${linesOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         if (mode === 'lines') {
@@ -1582,13 +1663,12 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'find_circles': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const cirOut = outVar(node.id, 'circles');
         const annOut = outVar(node.id, 'annotated');
         const rMin = Math.max(1, Math.round(pyNum(node.params.rMin, 6)));
         const rMax = Math.max(rMin, Math.round(pyNum(node.params.rMax, 45)));
         const rStep = Math.max(1, Math.round(pyNum(node.params.rStep, 2)));
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${cirOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(
@@ -1599,10 +1679,9 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'find_rects': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const rectsOut = outVar(node.id, 'rects');
         const annOut = outVar(node.id, 'annotated');
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${rectsOut} = []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        for _r in ${annOut}.find_rects(threshold=${pyNum(node.params.threshold, 10000)}):`);
@@ -1614,7 +1693,6 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'line_regression': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const errOut = outVar(node.id, 'error_px');
         const thetaOut = outVar(node.id, 'theta_deg');
         const annOut = outVar(node.id, 'annotated');
@@ -1626,7 +1704,7 @@ export function compileFlowGraphToMicroPython(
         const rHi = regNums[1] ?? 60;
         const labLo = Math.max(0, Math.min(100, Math.round((rLo * 100) / 255)));
         const labHi = Math.max(0, Math.min(100, Math.round((rHi * 100) / 255)));
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${errOut}, ${thetaOut} = 0.0, 0.0`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        _rth_${v} = [(${rLo}, ${rHi})] if ${annOut}.bpp() == 1 else [(${labLo}, ${labHi}, -128, 127, -128, 127)]`);
@@ -1638,7 +1716,6 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'apriltag_detector': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const tagsOut = outVar(node.id, 'tags');
         const poseOut = outVar(node.id, 'pose');
         const annOut = outVar(node.id, 'annotated');
@@ -1646,7 +1723,7 @@ export function compileFlowGraphToMicroPython(
         const fx = pyNum(node.params.fx, 120.0);
         const fy = pyNum(node.params.fy, 120.0);
         const tagSizeMm = Math.max(1, pyNum(node.params.tagSizeMm, 50));
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${tagsOut}, ${poseOut} = [], None`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        for _tag in ${annOut}.find_apriltags(families=image.${fam}, fx=${fx}, fy=${fy}, cx=${annOut}.width() // 2, cy=${annOut}.height() // 2):`);
@@ -1658,7 +1735,6 @@ export function compileFlowGraphToMicroPython(
         break;
       }
       case 'code_scanner': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const payloadOut = outVar(node.id, 'payload');
         const codesOut = outVar(node.id, 'codes');
         const annOut = outVar(node.id, 'annotated');
@@ -1669,7 +1745,7 @@ export function compileFlowGraphToMicroPython(
             : codeType === 'DATAMATRIX'
               ? 'find_datamatrices'
               : 'find_qrcodes';
-        body.push(`    ${annOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', annOut, body);
         body.push(`    ${payloadOut}, ${codesOut} = "", []`);
         body.push(`    if ${annOut} is not None:`);
         body.push(`        for _c in ${annOut}.${method}():`);
@@ -1683,7 +1759,9 @@ export function compileFlowGraphToMicroPython(
 
       // --- DISPLAY & OSD ---
       case 'lcd_display': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
+        const w = pyNum(node.params.width, 160);
+        const h = pyNum(node.params.height, 80);
+        const rot = ((Math.round(pyNum(node.params.rotation, 1)) % 4) + 4) % 4;
         const overlayIn = resolveInput(node.id, 'trigger', 'None');
         const imgOut = outVar(node.id, 'frame_out');
         const customText = typeof node.params.text === 'string' ? node.params.text.trim() : '';
@@ -1691,8 +1769,10 @@ export function compileFlowGraphToMicroPython(
         const textY = pyNum(node.params.textY, 4);
         const [tr, tg, tb] = resolveLcdRgbTuple(node.params.textColor, [255, 255, 0]);
         const [br, bg, bb] = resolveLcdRgbTuple(node.params.bgColor, [0, 0, 0]);
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is None:`);
+        body.push(`        if lcd_canvas_${v} is None:`);
+        body.push(`            lcd_canvas_${v} = _alloc_rgb565_canvas(${w}, ${h})`);
         body.push(`        lcd_canvas_${v}.clear()`);
         if (br !== 0 || bg !== 0 || bb !== 0) {
           body.push(`        lcd_canvas_${v}.draw_rectangle(0, 0, lcd_canvas_${v}.width(), lcd_canvas_${v}.height(), color=(${br}, ${bg}, ${bb}), fill=True)`);
@@ -1710,17 +1790,28 @@ export function compileFlowGraphToMicroPython(
         const ovrY = customText ? Math.min(66, textY + 14) : textY;
         body.push(`        ${imgOut}.draw_string(${textX}, ${ovrY}, str(${overlayIn})[:26], color=(${tr}, ${tg}, ${tb}))`);
         body.push(`    if lcd_${v} is not None:`);
-        body.push(`        if hasattr(lcd_${v}, "write"):`);
-        body.push(`            lcd_${v}.write(${imgOut}, hint=lcd_hint_${v})`);
-        body.push(`        elif hasattr(lcd_${v}, "display"):`);
-        body.push(`            lcd_${v}.display(${imgOut})`);
+        body.push(`        try:`);
+        body.push(`            if hasattr(lcd_${v}, "display"):`);
+        if (rot === 2 || rot === 3) {
+          body.push(`                try:`);
+          body.push(`                    _lcd_rot_${v} = ${imgOut}.copy()`);
+          body.push(`                    _lcd_rot_${v}.replace(hmirror=True, vflip=True)`);
+          body.push(`                    lcd_${v}.display(_lcd_rot_${v})`);
+          body.push(`                except Exception:`);
+          body.push(`                    lcd_${v}.display(${imgOut})`);
+        } else {
+          body.push(`                lcd_${v}.display(${imgOut})`);
+        }
+        body.push(`            elif hasattr(lcd_${v}, "write"):`);
+        body.push(`                lcd_${v}.write(${imgOut}, hint=lcd_hint_${v})`);
+        body.push(`        except Exception as _lcd_io_err:`);
+        body.push(`            print("LCD write skipped:", _lcd_io_err)`);
         break;
       }
       case 'osd_annotator': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const lblIn = resolveInput(node.id, 'label', '""');
         const imgOut = outVar(node.id, 'image');
-        body.push(`    ${imgOut} = ${imgIn}`);
+        pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is None:`);
         body.push(`        if osd_canvas_${v} is None:`);
         body.push(`            osd_canvas_${v} = _alloc_rgb565_canvas(160, 80)`);
@@ -1755,12 +1846,15 @@ export function compileFlowGraphToMicroPython(
         const maxFrames = pyNum(node.params.maxFrames, 300);
         const qual = pyNum(node.params.quality, 80);
         body.push(`    if ${imgIn} is not None and bool(${recTrig}) and mjpeg_frames_${v} < ${maxFrames}:`);
-        body.push(`        if mjpeg_${v} is None:`);
-        body.push(`            mjpeg_${v} = mjpeg.Mjpeg(${pyStr(node.params.filepath ?? '/sd/clip.mjpeg')})`);
-        body.push(`        mjpeg_${v}.add_frame(${imgIn}, quality=${qual})`);
-        body.push(`        mjpeg_frames_${v} += 1`);
-        body.push(`        if mjpeg_frames_${v} >= ${maxFrames}:`);
-        body.push(`            mjpeg_${v}.close(clock.fps())`);
+        body.push(`        try:`);
+        body.push(`            if mjpeg_${v} is None:`);
+        body.push(`                mjpeg_${v} = mjpeg.Mjpeg(${pyStr(node.params.filepath ?? '/sd/clip.mjpeg')})`);
+        body.push(`            mjpeg_${v}.add_frame(${imgIn}, quality=${qual})`);
+        body.push(`            mjpeg_frames_${v} += 1`);
+        body.push(`            if mjpeg_frames_${v} >= ${maxFrames}:`);
+        body.push(`                mjpeg_${v}.close(clock.fps())`);
+        body.push(`        except Exception as _mjpeg_err:`);
+        body.push(`            print("MJPEG record error:", _mjpeg_err)`);
         break;
       }
       case 'sd_card_mount': {
@@ -1788,9 +1882,14 @@ export function compileFlowGraphToMicroPython(
       case 'uart_serial': {
         const txIn = resolveInput(node.id, 'tx_data', 'None');
         const rxOut = outVar(node.id, 'rx_data');
-        body.push(`    if ${txIn} is not None:`);
-        body.push(`        uart_${v}.write(str(${txIn}) + "\\r\\n")`);
-        body.push(`    ${rxOut} = uart_${v}.readline().decode("utf-8", "ignore").strip() if uart_${v}.any() else ""`);
+        body.push(`    ${rxOut} = ""`);
+        body.push(`    try:`);
+        body.push(`        if ${txIn} is not None:`);
+        body.push(`            uart_${v}.write(str(${txIn}) + "\\r\\n")`);
+        body.push(`        if uart_${v}.any():`);
+        body.push(`            ${rxOut} = uart_${v}.readline().decode("utf-8", "ignore").strip()`);
+        body.push(`    except Exception:`);
+        body.push(`        ${rxOut} = ""`);
         break;
       }
       case 'i2c_sensor': {
@@ -1805,23 +1904,30 @@ export function compileFlowGraphToMicroPython(
         const txIn = resolveInput(node.id, 'tx', 'b"\\x00"');
         const rxOut = outVar(node.id, 'rx');
         body.push(`    _spi_tx_${v} = ${txIn}`);
+        body.push(`    ${rxOut} = b""`);
         body.push(`    if _spi_tx_${v} is not None:`);
-        body.push(`        _tx_b_${v} = _spi_tx_${v} if isinstance(_spi_tx_${v}, (bytes, bytearray)) else str(_spi_tx_${v}).encode()[:32]`);
-        body.push(`        if len(_tx_b_${v}) == 0:`);
-        body.push(`            _tx_b_${v} = b"\\x00"`);
-        body.push(`        _rx_b_${v} = bytearray(len(_tx_b_${v}))`);
-        body.push(`        spi_${v}.write_readinto(_tx_b_${v}, _rx_b_${v})`);
-        body.push(`        ${rxOut} = bytes(_rx_b_${v})`);
-        body.push(`    else:`);
-        body.push(`        ${rxOut} = b""`);
+        body.push(`        try:`);
+        body.push(`            _tx_b_${v} = _spi_tx_${v} if isinstance(_spi_tx_${v}, (bytes, bytearray)) else str(_spi_tx_${v}).encode()[:32]`);
+        body.push(`            if len(_tx_b_${v}) == 0:`);
+        body.push(`                _tx_b_${v} = b"\\x00"`);
+        body.push(`            _rx_b_${v} = bytearray(len(_tx_b_${v}))`);
+        body.push(`            spi_${v}.write_readinto(_tx_b_${v}, _rx_b_${v})`);
+        body.push(`            ${rxOut} = bytes(_rx_b_${v})`);
+        body.push(`        except Exception:`);
+        body.push(`            ${rxOut} = b""`);
         break;
       }
       case 'can_bus': {
         const txIn = resolveInput(node.id, 'tx_msg', 'None');
         const rxOut = outVar(node.id, 'rx_msg');
-        body.push(`    if ${txIn} is not None:`);
-        body.push(`        can_${v}.send(str(${txIn}).encode()[:8], can_id_${v})`);
-        body.push(`    ${rxOut} = can_${v}.recv(0) if can_${v}.any(0) else None`);
+        body.push(`    ${rxOut} = None`);
+        body.push(`    try:`);
+        body.push(`        if ${txIn} is not None:`);
+        body.push(`            can_${v}.send(str(${txIn}).encode()[:8], can_id_${v})`);
+        body.push(`        if can_${v}.any(0):`);
+        body.push(`            ${rxOut} = can_${v}.recv(0)`);
+        body.push(`    except Exception:`);
+        body.push(`        ${rxOut} = None`);
         break;
       }
 
@@ -1882,9 +1988,15 @@ export function compileFlowGraphToMicroPython(
       }
       case 'adc_input': {
         const out = outVar(node.id, 'voltage');
-        const resBits = Math.max(8, Math.min(16, Math.round(pyNum(node.params.resolutionBits, 12))));
-        const adcMax = (1 << resBits) - 1;
-        body.push(`    ${out} = int((adc_${v}.read() * 3300) / ${adcMax})`);
+        // STM32 pyb.ADC.read() always yields 12-bit 0..4095 regardless of display resolutionBits
+        const resBits = Math.max(8, Math.min(12, Math.round(pyNum(node.params.resolutionBits, 12))));
+        const shift = 12 - resBits;
+        const maxCode = (1 << resBits) - 1;
+        if (shift > 0) {
+          body.push(`    ${out} = int(((adc_${v}.read() >> ${shift}) * 3300) / ${maxCode})`);
+        } else {
+          body.push(`    ${out} = int((adc_${v}.read() * 3300) / 4095)`);
+        }
         break;
       }
       case 'dac_output': {

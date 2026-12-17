@@ -33,26 +33,57 @@ export interface ProjectPreset {
 }
 
 /**
- * 20 Production OpenMV v4.4.1 / WeAct STM32H743VIT6 Preset Projects.
+ * 21 Production OpenMV v4.4.1 / WeAct STM32H743VIT6 Preset Projects.
  * Collectively covers 100% (56 / 56) of all compilable blocks in NODE_LIBRARY_CATALOG.
  */
 export const PROJECT_PRESETS: ProjectPreset[] = [
   // 01
   {
-    id: 'preset_01_smart_tflite_inspector',
+    id: 'preset_01_camera_to_lcd',
     number: 1,
+    name: 'Simple Camera to 0.96" LCD',
+    category: 'AI & Vision',
+    description:
+      'Demo default minimal: streaming langsung kamera DCMI (QQVGA RGB565) ke layar 0.96" ST7735 SPI4 (type=2, PE10 Active-LOW) dengan proteksi kontrol OV7670 (0x76) dan opsi koreksi warna biru/R↔B.',
+    hardwareNotes: 'OV7670/OV5640 DCMI (QQVGA RGB565) · 0.96" ST7735 SPI4 (type=2, PE10)',
+    nodes: [
+      {
+        id: 'cam',
+        nodeType: 'camera_input',
+        params: {
+          sensor: 'OV7670',
+          framesize: 'QQVGA',
+          pixformat: 'RGB565',
+          autoGain: true,
+          autoWhitebal: true,
+          colorFix: 'ov7670_uv_swap',
+        },
+      },
+      {
+        id: 'lcd',
+        nodeType: 'lcd_display',
+        params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1, bgr: true, backlight: true },
+      },
+    ],
+    edges: [{ sourceNodeId: 'cam', sourcePortId: 'frame', targetNodeId: 'lcd', targetPortId: 'image' }],
+  },
+
+  // 02
+  {
+    id: 'preset_02_smart_tflite_inspector',
+    number: 2,
     name: 'Smart Edge TFLite Inspector',
     category: 'AI & Vision',
     description:
-      'Pipeline default studio: akuisisi kamera OV5640, koreksi lensa, inferensi TFLite Micro, decision logic dengan tombol K1, tampilan ST7789, logger SD Card & alarm PWM.',
-    hardwareNotes: 'OV5640 DCMI · ST7789 SPI4 · SDMMC1 · Key K1 (PC13) · Buzzer (PB13)',
+      'Pipeline lengkap AI inspection: akuisisi kamera, koreksi lensa, inferensi TFLite Micro, decision logic dengan tombol K1, tampilan ST7735 (type=2), logger SD Card & alarm PWM.',
+    hardwareNotes: 'OV7670/OV5640 DCMI · ST7735 SPI4 · SDMMC1 · Key K1 (PC13) · Buzzer (PB13)',
     nodes: [
-      { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
+      { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV7670', framesize: 'QQVGA', pixformat: 'RGB565', colorFix: 'ov7670_uv_swap' } },
       { id: 'preproc', nodeType: 'image_preprocessor', params: { filter: 'lens_corr', strength: 1.4, grayscale: false } },
       { id: 'tflite', nodeType: 'tflite_inference', params: { model: 'trained.tflite', minConfidence: 0.7, labels: 'labels.txt' } },
       { id: 'btn_k1', nodeType: 'push_button', params: { pin: 'PC13', pullMode: 'PULL_DOWN', triggerMode: 'momentary', debounceMs: 30 } },
       { id: 'logic', nodeType: 'decision_logic', params: { condition: 'len(detections) > 0', minArea: 120, alertOnMatch: true } },
-      { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1 } },
+      { id: 'lcd', nodeType: 'lcd_display', params: { spiBus: 'SPI4', width: 160, height: 80, rotation: 1, bgr: true, backlight: true } },
       { id: 'sd_img', nodeType: 'sd_card_storage', params: { filepath: '/sd/capture.jpg', quality: 85 } },
       { id: 'sd_csv', nodeType: 'sd_card_mount', params: { mountPoint: '/sd', logCsv: '/sd/telemetry.csv' } },
       { id: 'vcp', nodeType: 'usb_vcp_debug', params: { baudRate: 115200, format: 'JSON' } },
@@ -74,15 +105,15 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 02
+  // 03
   {
     id: 'preset_02_fomo_counting_line',
-    number: 2,
+    number: 3,
     name: 'Conveyor & Traffic FOMO Counting Line',
     category: 'Tracking & Analytics',
     description:
       'Deteksi objek Edge Impulse FOMO (96x96 INT8) dilanjutkan Centroid Multi-ID Tracker dan garis tripwire bi-directional untuk menghitung objek masuk/keluar secara real-time.',
-    hardwareNotes: 'QQVGA -> 96x96 Crop · CMSIS-NN FOMO · ST7789 · MicroSD CSV · Buzzer',
+    hardwareNotes: 'QQVGA -> 96x96 Crop · CMSIS-NN FOMO · ST7735 · MicroSD CSV · Buzzer',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
       { id: 'crop', nodeType: 'crop_resize', params: { width: 96, height: 96, roi: '0,0,160,120', keepAspect: true } },
@@ -111,10 +142,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 03
+  // 04
   {
     id: 'preset_03_polygon_intrusion_zone',
-    number: 3,
+    number: 4,
     name: 'Restricted Polygon Zone Intrusion Alert',
     category: 'Tracking & Analytics',
     description:
@@ -145,10 +176,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 04
+  // 05
   {
     id: 'preset_04_face_recognition_access',
-    number: 4,
+    number: 5,
     name: 'Biometric Face Detection & LBP Access Control',
     category: 'AI & Vision',
     description:
@@ -180,15 +211,15 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
-  // 05
+  // 06
   {
     id: 'preset_05_pose_estimation_skeleton',
-    number: 5,
+    number: 6,
     name: 'Real-Time MoveNet 17-Keypoint Pose Estimation',
     category: 'AI & Vision',
     description:
       'Estimasi pose tubuh manusia 17-keypoint menggunakan TFLite INT8 MoveNet pada STM32H743, menggambar skeleton overlay secara langsung dan mengirim koordinat ke UART3 & USB VCP.',
-    hardwareNotes: 'Crop 96x96 · MoveNet INT8 CMSIS-NN · ST7789 · UART3 (PB10/PB11)',
+    hardwareNotes: 'Crop 96x96 · MoveNet INT8 CMSIS-NN · ST7735 · UART3 (PD8/PD9)',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
       { id: 'crop', nodeType: 'crop_resize', params: { width: 96, height: 96, roi: '0,0,160,120', keepAspect: true } },
@@ -209,10 +240,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 06
+  // 07
   {
     id: 'preset_06_industrial_classifier_qc',
-    number: 6,
+    number: 7,
     name: 'Industrial Defect Image Classification (QC)',
     category: 'AI & Vision',
     description:
@@ -240,15 +271,15 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 07
+  // 08
   {
     id: 'preset_07_semantic_segmentation_road',
-    number: 7,
+    number: 8,
     name: 'Autonomous Drivable Semantic Segmentation',
     category: 'AI & Vision',
     description:
       'Segmentasi piksel jalur kendaraan (tf.segment) diikuti pembersihan mask morfologi (open/close) dan pengiriman region area bebas hambatan ke kontroler eksternal via UART3.',
-    hardwareNotes: 'Crop 96x96 · tf.segment Mask · Morphology Clean · ST7789 · UART3',
+    hardwareNotes: 'Crop 96x96 · tf.segment Mask · Morphology Clean · ST7735 · UART3',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'RGB565' } },
       { id: 'crop', nodeType: 'crop_resize', params: { width: 96, height: 96, roi: '0,0,160,120', keepAspect: true } },
@@ -266,10 +297,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 08
+  // 09
   {
     id: 'preset_08_person_detector_mjpeg',
-    number: 8,
+    number: 9,
     name: 'Built-in Person Detector + MJPEG Event DVR',
     category: 'Security & Logging',
     description:
@@ -295,10 +326,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 09
+  // 10
   {
     id: 'preset_09_line_follower_pid_servo',
-    number: 9,
+    number: 10,
     name: 'Autonomous Line Follower (Regression + PID Servo)',
     category: 'Robotics & Control',
     description:
@@ -326,15 +357,15 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     pinOverrides: [{ pinId: 'PB0', activeFunction: 'TIM3_CH3', category: 'system' }],
   },
 
-  // 10
+  // 11
   {
     id: 'preset_10_apriltag_6dof_can',
-    number: 10,
+    number: 11,
     name: 'AprilTag 6-DoF AGV Localization (CAN & UART)',
     category: 'Robotics & Control',
     description:
       'Estimasi posisi 3D dan rotasi 6-DoF marker AprilTag (TAG36H11) pasca koreksi distorsi lensa, memancarkan pose presisi melalui industrial FDCAN (PD0/PD1) dan UART3.',
-    hardwareNotes: 'Lens Corr · AprilTag TAG36H11 · FDCAN1 (PD0/PD1) · UART3 · ST7789',
+    hardwareNotes: 'Lens Corr · AprilTag TAG36H11 · FDCAN1 (PD0/PD1) · UART3 · ST7735',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QQVGA', pixformat: 'GRAYSCALE' } },
       { id: 'preproc', nodeType: 'image_preprocessor', params: { filter: 'lens_corr', strength: 1.5, grayscale: false } },
@@ -355,14 +386,14 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 11
+  // 12
   {
     id: 'preset_11_qr_barcode_scanner',
-    number: 11,
+    number: 12,
     name: 'High-Speed QR & Barcode Warehouse Scanner',
     category: 'Industrial Inspection',
     description:
-      'Pemindai QR Code / Barcode / DataMatrix untuk lini logistik dengan optimasi gamma/kontras, overlay hasil bacaan pada LCD ST7789, beep konfirmasi buzzer, dan kirim payload ke USB/UART.',
+      'Pemindai QR Code / Barcode / DataMatrix untuk lini logistik dengan optimasi gamma/kontras, overlay hasil bacaan pada LCD ST7735, beep konfirmasi buzzer, dan kirim payload ke USB/UART.',
     hardwareNotes: 'QVGA GRAYSCALE · Gamma/Contrast · Code Scanner · Buzzer PB13 · UART3',
     nodes: [
       { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV5640', framesize: 'QVGA', pixformat: 'GRAYSCALE' } },
@@ -391,10 +422,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 12
+  // 13
   {
     id: 'preset_12_color_blob_sorting',
-    number: 12,
+    number: 13,
     name: 'LAB Multi-Color Blob Sorter & Tracker',
     category: 'Robotics & Control',
     description:
@@ -424,10 +455,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
-  // 13
+  // 14
   {
     id: 'preset_13_drone_optical_flow',
-    number: 13,
+    number: 14,
     name: 'Drone Hover Stabilization — Optical Flow',
     category: 'Robotics & Control',
     description:
@@ -455,10 +486,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 14
+  // 15
   {
     id: 'preset_14_keypoint_feature_lock',
-    number: 14,
+    number: 15,
     name: 'AGAST/FAST Keypoint Target Lock + SPI Bus',
     category: 'Tracking & Analytics',
     description:
@@ -482,10 +513,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     pinOverrides: [{ pinId: 'PB13', activeFunction: 'SPI2_SCK', category: 'comm' }],
   },
 
-  // 15
+  // 16
   {
     id: 'preset_15_pcb_template_matching',
-    number: 15,
+    number: 16,
     name: 'PCB Fiducial Perspective Warp & Template Match',
     category: 'Industrial Inspection',
     description:
@@ -513,10 +544,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     pinOverrides: [{ pinId: 'PD10', activeFunction: 'GPIO_Output', category: 'gpio' }],
   },
 
-  // 16
+  // 17
   {
     id: 'preset_16_motion_diff_surveillance',
-    number: 16,
+    number: 17,
     name: 'Smart Motion Diff Security Camera (MJPEG + JPG)',
     category: 'Security & Logging',
     description:
@@ -543,10 +574,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 17
+  // 18
   {
     id: 'preset_17_geometry_metrology_suite',
-    number: 17,
+    number: 18,
     name: 'Machine Vision Geometry Metrology Suite',
     category: 'Industrial Inspection',
     description:
@@ -571,10 +602,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 18
+  // 19
   {
     id: 'preset_18_timelapse_triggered_capture',
-    number: 18,
+    number: 19,
     name: 'Periodic Time-Lapse Triggered Capture Station',
     category: 'Security & Logging',
     description:
@@ -601,10 +632,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 19
+  // 20
   {
     id: 'preset_19_offline_sd_video_playback',
-    number: 19,
+    number: 20,
     name: 'Offline MicroSD Video & Reference Image Analyzer',
     category: 'Hardware & Peripherals',
     description:
@@ -632,10 +663,10 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
 
-  // 20
+  // 21
   {
     id: 'preset_20_hardware_sensor_fusion_bench',
-    number: 20,
+    number: 21,
     name: 'Closed-Loop Sensor Fusion & Analog/Bus Lab',
     category: 'Hardware & Peripherals',
     description:

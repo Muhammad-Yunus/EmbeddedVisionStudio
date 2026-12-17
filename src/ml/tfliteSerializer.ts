@@ -26,22 +26,24 @@ const TFL_BUILTIN_OP = {
   AVERAGE_POOL_2D: 1,
   CONV_2D: 3,
   DEPTHWISE_CONV_2D: 4,
+  DEQUANTIZE: 6,
   FULLY_CONNECTED: 9,
   LOGISTIC: 14,
   MAX_POOL_2D: 17,
   RESHAPE: 22,
   SOFTMAX: 25,
-  DEQUANTIZE: 114,
+  QUANTIZE: 114,
 } as const;
 
+// Exact union member indices from tensorflow/compiler/mlir/lite/schema/schema.fbs
 const TFL_BUILTIN_OPTIONS = {
   NONE: 0,
   Conv2DOptions: 1,
   DepthwiseConv2DOptions: 2,
   Pool2DOptions: 5,
+  FullyConnectedOptions: 8,
   SoftmaxOptions: 9,
-  FullyConnectedOptions: 14,
-  ReshapeOptions: 27,
+  ReshapeOptions: 17,
 } as const;
 
 const TFL_ACTIVATION = {
@@ -960,7 +962,10 @@ export async function optimizeAndCompileForStm32H7(params: {
 
     const isInt8 = mode === 'int8_cmsis_nn';
     const isFp16 = mode === 'fp16_fpu';
-    const actDtypeCode = isInt8
+    // TFLM CMSIS-NN Conv2D/DepthwiseConv2D/FC INT8 kernels require homogeneous INT8 internal activations + INT8 weights.
+    // When user selects `uint8` model input, insert a standard TFLite QUANTIZE (UINT8 -> INT8) adapter op at entry.
+    const actDtypeCode = isInt8 ? TFL_TENSOR_TYPE.INT8 : TFL_TENSOR_TYPE.FLOAT32;
+    const inputDtypeCode = isInt8
       ? optConfig.inputDtype === 'uint8'
         ? TFL_TENSOR_TYPE.UINT8
         : TFL_TENSOR_TYPE.INT8
@@ -974,7 +979,7 @@ export async function optimizeAndCompileForStm32H7(params: {
     tensors.push({
       name: 'input_image',
       shape: inputShape,
-      type: actDtypeCode,
+      type: inputDtypeCode,
       bufferIndex: 0,
       quant: inQuant
         ? { min: [inQuant.min], max: [inQuant.max], scale: [inQuant.scale], zeroPoint: [inQuant.zeroPoint] }
@@ -984,6 +989,32 @@ export async function optimizeAndCompileForStm32H7(params: {
     let prevTensorIdx = 0;
     let prevShape = inputShape;
     let prevScale = inQuant ? inQuant.scale : 1.0;
+
+    if (isInt8 && optConfig.inputDtype === 'uint8') {
+      const int8EntryQuant = quantizeAsymmetric(inRange.min, inRange.max, 'int8');
+      const int8EntryIdx = tensors.length;
+      tensors.push({
+        name: 'input_image/quantize_int8',
+        shape: inputShape,
+        type: TFL_TENSOR_TYPE.INT8,
+        bufferIndex: 0,
+        quant: {
+          min: [int8EntryQuant.min],
+          max: [int8EntryQuant.max],
+          scale: [int8EntryQuant.scale],
+          zeroPoint: [int8EntryQuant.zeroPoint],
+        },
+      });
+      operators.push({
+        builtinCode: TFL_BUILTIN_OP.QUANTIZE,
+        version: 2,
+        inputs: [0],
+        outputs: [int8EntryIdx],
+        optionsType: TFL_BUILTIN_OPTIONS.NONE,
+      });
+      prevTensorIdx = int8EntryIdx;
+      prevScale = int8EntryQuant.scale;
+    }
 
     let totalParams = 0;
     let nonZeroParams = 0;
@@ -1007,9 +1038,7 @@ export async function optimizeAndCompileForStm32H7(params: {
       const outShapeRaw = layer.outputShape as number[];
       const outShape = outShapeRaw.map((d, idx) => (idx === 0 || d === null ? 1 : Number(d)));
       const range = layerRanges.get(layer.name) ?? { min: 0, max: 6 };
-      const outQuant = isInt8
-        ? quantizeAsymmetric(range.min, range.max, optConfig.inputDtype)
-        : null;
+      const outQuant = isInt8 ? quantizeAsymmetric(range.min, range.max, 'int8') : null;
 
       const rawWeights = layer.getWeights();
 
@@ -1225,7 +1254,7 @@ export async function optimizeAndCompileForStm32H7(params: {
         const actName = String(cfg.activation ?? '').toLowerCase();
         if (actName === 'softmax' || actName === 'sigmoid') {
           const postIdx = tensors.length;
-          const postQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
+          const postQuant = isInt8 ? quantizeUnitProbability('int8') : null;
           tensors.push({
             name: `${layer.name}/${actName}`,
             shape: outShape,
@@ -1370,7 +1399,7 @@ export async function optimizeAndCompileForStm32H7(params: {
       } else if (cls === 'Softmax' || cls === 'Activation') {
         const cfg = layer.getConfig() as Record<string, unknown>;
         const isSoftmax = cls === 'Softmax' || String(cfg.activation ?? '').toLowerCase() === 'softmax';
-        const probQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
+        const probQuant = isInt8 ? quantizeUnitProbability('int8') : null;
         const probIdx = tensors.length;
         tensors.push({
           name: `${layer.name}/output`,
@@ -1557,7 +1586,7 @@ export async function optimizeAndCompileForStm32H7(params: {
         const actName = String(cfg.activation ?? '').toLowerCase();
         if (actName === 'softmax' || actName === 'sigmoid') {
           const probIdx = tensors.length;
-          const probQuant = isInt8 ? quantizeUnitProbability(optConfig.inputDtype) : null;
+          const probQuant = isInt8 ? quantizeUnitProbability('int8') : null;
           tensors.push({
             name: `${layer.name}/${actName}`,
             shape: [1, outUnits],

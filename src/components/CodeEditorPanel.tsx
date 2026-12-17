@@ -332,7 +332,7 @@ export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({
         <div className="relative flex-1 min-w-0 grid">
           {/* Row Highlight Backdrop (Selected Node / Mapped Edit / Unmapped Error Lines) */}
           <div
-            className="col-start-1 row-start-1 pointer-events-none py-3 z-0"
+            className="col-start-1 row-start-1 pointer-events-none py-3 z-0 min-w-full"
             aria-hidden="true"
           >
             {lines.map((_, idx) => {

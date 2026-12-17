@@ -806,7 +806,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           <button
             type="button"
             disabled={isLoading || !isHardwareConnected}
-            title={isHardwareConnected ? 'Scan I2C1 (PB8/PB7)' : 'Hubungkan STM32H743 via USB terlebih dahulu'}
+            title={isHardwareConnected ? 'Scan I2C1 (PB8/PB9)' : 'Hubungkan STM32H743 via USB terlebih dahulu'}
             onClick={() =>
               void onExecuteAction({
                 type: 'hardware_peripheral_io',

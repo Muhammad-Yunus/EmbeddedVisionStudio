@@ -170,18 +170,18 @@ export const WEACT_STM32H743_HARDWARE_SPEC = `
 TARGET HARDWARE: WeAct Studio STM32H743VIT6 CoreBoard V1.0 (OpenMV Firmware v4.4.1)
 - MCU: ARM Cortex-M7 @ 480 MHz (Double-precision FPU, DSP SIMD, CMSIS-NN INT8 acceleration)
 - Memory: 2048 KB Internal Flash, 1024 KB SRAM (512 KB AXI SRAM shared for OpenMV Framebuffer + TFLite Micro Tensor Arena, 128 KB DTCM, 64 KB ITCM), 8 MB QSPI Flash (W25Q64)
-- Camera Interface (DCMI 24-pin DVP): OV5640 / OV2640 / OV7725 bound to PA4(HSYNC), PA6(PIXCK), PA8(XCLK), PC6(D0), PC7(D1), PE0(D2), PE1(D3), PE4(D4), PD3(D5), PE5(D6), PE6(D7), PB7(VSYNC/I2C1_SDA), PB8(I2C1_SCL).
-  * IMPORTANT PIN CONFLICT RULE: PA4 is shared between DCMI_HSYNC and DAC1_OUT1; PE4/PE5 are DCMI_D4/D6; PB7/PB8 are shared with I2C1. Do NOT assign conflicting GPIO/DAC functions when camera_input is active.
-- Onboard Display: 0.96" 160x80 ST7789 IPS TFT on SPI4 -> PE11(CS/RS), PE12(SCLK), PE13(DC/GPIO), PE14(MOSI).
+- Camera Interface (DCMI 24-pin DVP): OV5640 / OV2640 / OV7725 / OV7670 bound to PA4(HSYNC), PA6(PIXCK), PA8(XCLK), PC6(D0), PC7(D1), PE0(D2), PE1(D3), PE4(D4), PD3(D5), PE5(D6), PE6(D7), PB7(VSYNC), PB8(I2C1_SCL), PB9(I2C1_SDA).
+  * IMPORTANT PIN CONFLICT RULE: PA4 is shared between DCMI_HSYNC and DAC1_OUT1; PE4/PE5 are DCMI_D4/D6; PB7 is DCMI_VSYNC; PB8/PB9 are shared with I2C1 (camera SCCB). Do NOT assign conflicting GPIO/DAC functions when camera_input is active.
+- Onboard Display: 0.96" 160x80 ST7735 IPS TFT on SPI4 -> PE10(BL Active-LOW), PE11(CS/RS), PE12(SCLK), PE13(DC/GPIO), PE14(MOSI).
 - MicroSD Storage (SDMMC1 4-bit): PC8(D0), PC9(D1), PC10(D2), PC11(D3), PC12(CK), PD2(CMD), mounted at /sd.
 - User I/O & Actuators:
   * User Blue LED: PE3 (active high)
   * User Push Button K1: PC13 (PULL_DOWN, Active High to +3.3V; supports triggerMode='momentary' or 'toggle')
   * PWM Buzzer: PB13 (TIM1_CH1N)
   * Servo / Gimbal PWM: PB0 (TIM3_CH3, 50Hz)
-  * ADC1 16-bit Analog Input: PA0
-  * UART3 TX/RX: PB10 (TX), PB11 (RX)
-  * I2C1 Bus: PB8 (SCL), PB7 (SDA)
+  * ADC1 12-bit Native Analog Input (0–4095 -> 0–3300 mV): PA0
+  * UART3 TX/RX: PD8 (TX), PD9 (RX)
+  * I2C1 Bus: PB8 (SCL), PB9 (SDA)
   * FDCAN1 Bus: PD0 (RX), PD1 (TX)
   * USB OTG FS VCP Debug/REPL: PA11 (DM), PA12 (DP), PA9 (VBUS)
 - OpenMV v4.4.1 Runtime Constraints:

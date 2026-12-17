@@ -413,10 +413,29 @@ function mapProjectRow(row: ProjectRow): StoredProject {
 
 function seedDefaultProjectIfEmpty(db: DatabaseSync): void {
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number };
-  if (Number(countRow?.cnt ?? 0) > 0) return;
+  const cnt = Number(countRow?.cnt ?? 0);
+
+  if (cnt === 1) {
+    const legacyDefault = db
+      .prepare('SELECT id, preset_id FROM projects WHERE id = ?')
+      .get('prj_default_tflite_inspector') as { id: string; preset_id: string | null } | undefined;
+    if (legacyDefault && legacyDefault.preset_id === 'preset_01_smart_tflite_inspector') {
+      db.prepare('UPDATE projects SET preset_id = ?, is_active = 0 WHERE id = ?').run(
+        'preset_02_smart_tflite_inspector',
+        'prj_default_tflite_inspector'
+      );
+    } else {
+      return;
+    }
+  } else if (cnt > 0) {
+    return;
+  }
 
   const now = new Date().toISOString();
-  const id = 'prj_default_tflite_inspector';
+  const id = 'prj_default_camera_to_lcd';
+  const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(id) as { id: string } | undefined;
+  if (exists) return;
+
   db.prepare(
     `INSERT INTO projects (
       id, name, description, board, preset_id,
@@ -425,10 +444,10 @@ function seedDefaultProjectIfEmpty(db: DatabaseSync): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
-    'Smart Edge TFLite Inspector',
-    'Default WeAct STM32H743VIT6 OpenMV v4.4.1 visual vision pipeline with TFLite classification and ST7735 LCD preview.',
+    'Simple Camera to 0.96" LCD',
+    'Default WeAct STM32H743VIT6 OpenMV v4.4.1 camera direct to 0.96" ST7735 SPI4 LCD demo with OV7670 (0x76) safety & color fix.',
     DEFAULT_BOARD,
-    'preset_01_smart_tflite_inspector',
+    'preset_01_camera_to_lcd',
     JSON.stringify(INITIAL_FLOW_NODES),
     JSON.stringify(INITIAL_FLOW_EDGES),
     JSON.stringify(INITIAL_STM32H743_PINS),

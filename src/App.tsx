@@ -15,6 +15,7 @@ import { MlTrainingStudio } from './components/MlTrainingStudio';
 import { AiAssistantPanel } from './components/AiAssistantPanel';
 import { PresetGalleryModal } from './components/PresetGalleryModal';
 import { ProjectListModal } from './components/ProjectListModal';
+import { FirmwareFlashModal } from './components/FirmwareFlashModal';
 import {
   activateProjectOnServer,
   createProjectOnServer,
@@ -95,7 +96,8 @@ export default function App() {
     const q = new URLSearchParams(window.location.search).get('presets');
     return q === '1' || q === 'true';
   });
-  const [activePresetId, setActivePresetId] = useState<string | null>('preset_01_smart_tflite_inspector');
+  const [showFirmwareModal, setShowFirmwareModal] = useState<boolean>(false);
+  const [activePresetId, setActivePresetId] = useState<string | null>('preset_01_camera_to_lcd');
   const [showNodePreviews, setShowNodePreviews] = useState(true);
   const [fitRequestVersion, setFitRequestVersion] = useState(0);
   const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
@@ -104,7 +106,7 @@ export default function App() {
   // === Server-Side SQLite Project State (zero localStorage / IndexedDB) ===
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [activeProjectName, setActiveProjectName] = useState<string>('Smart Edge TFLite Inspector');
+  const [activeProjectName, setActiveProjectName] = useState<string>('Simple Camera to 0.96" LCD');
   const [showProjectsModal, setShowProjectsModal] = useState<boolean>(false);
   const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
   const [isProjectBusy, setIsProjectBusy] = useState<boolean>(false);
@@ -869,7 +871,12 @@ export default function App() {
       '        sensor.set_framebuffers(fb_count)',
       '    except Exception:',
       '        pass',
-      '    sensor.skip_frames(time=800)',
+      '    try:',
+      '        if sensor.get_id() == 0x76:',
+      '            sensor.__write_reg(0x3D, 0xC1)',
+      '    except Exception:',
+      '        pass',
+      '    sensor.skip_frames(time=1500)',
       '    return sensor.snapshot()',
       'sid = 0',
       'try:',
@@ -1009,6 +1016,39 @@ export default function App() {
       appendLog('system', 'Issued MicroPython soft reset (Ctrl-D) to STM32H743.', 'info');
     }
   };
+
+  const handleEnterBootloaderFromSerial = useCallback(async () => {
+    const driver = serialDriverRef.current;
+    if (
+      (connectionMode !== 'openmv-vcp' && connectionMode !== 'micropython-repl') ||
+      !driver.isConnected()
+    ) {
+      throw new Error('Board tidak terkoneksi via OpenMV USB VCP atau MicroPython REPL.');
+    }
+    const prevDeploying = controlsRef.current.isDeploying;
+    controlsRef.current.isDeploying = true;
+    try {
+      await new Promise((r) => setTimeout(r, 40));
+      await driver.enterDfuBootloader();
+    } finally {
+      controlsRef.current.isDeploying = prevDeploying;
+    }
+    if (bufferedUsbFrameRef.current?.bitmap) {
+      bufferedUsbFrameRef.current.bitmap.close();
+    }
+    bufferedUsbFrameRef.current = null;
+    setConnectionMode('disconnected');
+    setPinLiveValues({});
+    setDeviceInfo({
+      portLabel: 'USB — DFU Mode',
+      architecture: 'WeAct STM32H743VIT6',
+      firmwareVersion: 'DFU Bootloader',
+      sensorName: '—',
+      scriptRunning: false,
+    });
+    setLatestReplLine('STM32H743 rebooted into USB DFU Bootloader (0x0483:0xDF11)');
+    appendLog('system', 'STM32H743 rebooted to USB DFU Bootloader (0x0483:0xDF11). Ready for WebUSB flash.', 'info');
+  }, [connectionMode, appendLog]);
 
   // === Real Hardware Peripheral Read / Write Handlers over USB ===
   const runPeripheralIo = async (label: string, fn: () => Promise<void>) => {
@@ -2297,6 +2337,7 @@ export default function App() {
         projectCount={projects.length}
         isSavingProject={isSavingProject}
         onOpenProjects={() => setShowProjectsModal(true)}
+        onOpenFirmwareFlash={() => setShowFirmwareModal(true)}
       />
 
       {/* Main 3-Column IDE Workspace matching exact mockup geometry */}
@@ -2500,6 +2541,15 @@ export default function App() {
         onRenameProject={handleRenameProject}
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
+      />
+
+      {/* WEACT STM32H743 OPENMV v4.4.1 FIRMWARE FLASHER MODAL (WebUSB DFU) */}
+      <FirmwareFlashModal
+        isOpen={showFirmwareModal}
+        connectionMode={connectionMode}
+        onClose={() => setShowFirmwareModal(false)}
+        onEnterBootloaderFromSerial={handleEnterBootloaderFromSerial}
+        onLog={appendLog}
       />
     </div>
   );
