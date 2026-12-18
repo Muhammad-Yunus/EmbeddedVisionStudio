@@ -704,7 +704,10 @@ export function compileFlowGraphToMicroPython(
         if (colorFix !== 'none') {
           const tslbVal = colorFix === 'ov7670_byte_swap' ? 0x0c : 0x04;
           const com10Val = colorFix === 'ov7670_pclk_inv' ? 0x10 : 0x00;
-          const com13Val = colorFix === 'ov7670_uv_swap' ? 0xc1 : 0xc0;
+          const com13Val =
+            colorFix === 'ov7670_isp_clean' || colorFix === 'ov7670_uv_swap' || colorFix === 'ov7670_pclk_inv'
+              ? 0xc1
+              : 0xc0;
           const regPairs: Array<[number, number]> = [
             [0x09, 0x03], // COM2: 4x DVP output drive
             [0x11, 0x01], // CLKRC: /2 prescaler
