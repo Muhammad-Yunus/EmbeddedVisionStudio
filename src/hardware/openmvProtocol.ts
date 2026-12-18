@@ -642,15 +642,36 @@ export class OpenMVSerialDriver {
     ].join('\n');
   }
 
+  private async stopScriptAndWaitUnlocked(maxWaitMs = 1500): Promise<boolean> {
+    await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+    const deadline = performance.now() + maxWaitMs;
+    while (performance.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 60));
+      try {
+        this.flushRxBuffer();
+        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_RUNNING, 4));
+        const runBytes = await this.readExact(4, 400);
+        const running =
+          new DataView(runBytes.buffer, runBytes.byteOffset, runBytes.byteLength).getUint32(
+            0,
+            true
+          ) !== 0;
+        if (!running) return true;
+      } catch {
+        // Keep polling while board finishes unwinding KeyboardInterrupt
+      }
+    }
+    return false;
+  }
+
   public async sendReplText(text: string): Promise<void> {
     if (this.mode === 'openmv-vcp') {
       const script = this.buildOpenMvReplPayload(text);
       if (!script) return;
       const bytes = new TextEncoder().encode(script);
       await this.enqueue(async () => {
-        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
-        await new Promise((r) => setTimeout(r, 80));
-        await this.drainTxBufferUnlocked(2);
+        await this.stopScriptAndWaitUnlocked(1200);
+        await this.drainTxBufferUnlocked(3);
         await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
         await new Promise((r) => setTimeout(r, 4));
         for (let offset = 0; offset < bytes.length; offset += 4096) {
@@ -668,22 +689,26 @@ export class OpenMVSerialDriver {
   public async execReplCommand(
     text: string,
     lineEnding = '\r\n',
-    timeoutMs = 1500
-  ): Promise<{ output: string; scriptRunning: boolean }> {
+    timeoutMs = 2500
+  ): Promise<{ output: string; scriptRunning: boolean; stoppedBeforeExec: boolean; timedOut: boolean }> {
     if (this.mode !== 'openmv-vcp') {
       await this.sendReplText(text + lineEnding);
-      return { output: '', scriptRunning: false };
+      return { output: '', scriptRunning: false, stoppedBeforeExec: true, timedOut: false };
     }
     const script = this.buildOpenMvReplPayload(text);
-    if (!script) return { output: '', scriptRunning: false };
+    if (!script) {
+      return { output: '', scriptRunning: false, stoppedBeforeExec: true, timedOut: false };
+    }
     const bytes = new TextEncoder().encode(script);
     return this.enqueue(async () => {
-      await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
-      await new Promise((r) => setTimeout(r, 80));
-      await this.drainTxBufferUnlocked(3);
+      const stoppedBeforeExec = await this.stopScriptAndWaitUnlocked(1500);
+      await this.drainTxBufferUnlocked(4);
+      if (!stoppedBeforeExec) {
+        return { output: '', scriptRunning: true, stoppedBeforeExec: false, timedOut: true };
+      }
 
       await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
-      await new Promise((r) => setTimeout(r, 4));
+      await new Promise((r) => setTimeout(r, 6));
       for (let offset = 0; offset < bytes.length; offset += 4096) {
         await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
       }
@@ -692,6 +717,7 @@ export class OpenMVSerialDriver {
       let accumulated = '';
       let lastDataAt = 0;
       let running = true;
+      let timedOut = true;
 
       while (performance.now() < deadline) {
         await new Promise((r) => setTimeout(r, 55));
@@ -710,11 +736,13 @@ export class OpenMVSerialDriver {
               true
             ) !== 0;
           if (!running) {
-            const tail = await this.drainTxBufferUnlocked(2);
+            const tail = await this.drainTxBufferUnlocked(3);
             if (tail) accumulated += tail;
+            timedOut = false;
             break;
           }
-          if (lastDataAt > 0 && performance.now() - lastDataAt > 350) {
+          if (lastDataAt > 0 && performance.now() - lastDataAt > 500) {
+            timedOut = false;
             break;
           }
         } catch {
@@ -722,7 +750,7 @@ export class OpenMVSerialDriver {
         }
       }
 
-      return { output: accumulated, scriptRunning: running };
+      return { output: accumulated, scriptRunning: running, stoppedBeforeExec: true, timedOut };
     });
   }
 

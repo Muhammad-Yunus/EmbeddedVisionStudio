@@ -15,7 +15,7 @@ interface ConsolePanelProps {
   baudRate: number;
   onChangeBaudRate: (baud: number) => void;
   onClearLogs: () => void;
-  onSendSerialCommand: (cmd: string, lineEnding: string) => void;
+  onSendSerialCommand: (cmd: string, lineEnding: string) => void | Promise<void>;
   onSelectProblemNode: (nodeId?: string) => void;
   isConnected: boolean;
 }
@@ -35,6 +35,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [commandInput, setCommandInput] = useState('');
   const [lineEnding, setLineEnding] = useState<'CRLF' | 'LF' | 'CR' | 'NONE'>('CRLF');
+  const [isSending, setIsSending] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const visibleLogs = logs.filter((entry) =>
@@ -47,17 +48,23 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
     }
   }, [visibleLogs.length, autoScroll, activeTab]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commandInput.trim()) return;
+    if (!commandInput.trim() || isSending) return;
     const endingMap = {
       CRLF: '\r\n',
       LF: '\n',
       CR: '\r',
       NONE: '',
     };
-    onSendSerialCommand(commandInput, endingMap[lineEnding]);
+    const cmd = commandInput;
     setCommandInput('');
+    setIsSending(true);
+    try {
+      await onSendSerialCommand(cmd, endingMap[lineEnding]);
+    } finally {
+      setIsSending(false);
+    }
   };
 
   return (
@@ -244,9 +251,10 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             />
             <button
               type="submit"
-              className="h-8 px-4 rounded-md bg-[#C99513] hover:bg-[#B3830E] text-white text-[12px] font-semibold transition-colors whitespace-nowrap"
+              disabled={isSending}
+              className="h-8 px-4 rounded-md bg-[#C99513] hover:bg-[#B3830E] disabled:opacity-60 disabled:cursor-wait text-white text-[12px] font-semibold transition-colors whitespace-nowrap"
             >
-              Send
+              {isSending ? 'Sending...' : 'Send'}
             </button>
             <select
               aria-label="Line Ending"

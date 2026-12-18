@@ -1153,7 +1153,7 @@ export default function App() {
     }
   };
 
-  const handleSendSerialCommand = async (cmd: string, lineEnding: string) => {
+  const handleSendSerialCommand = async (cmd: string, lineEnding: string): Promise<void> => {
     const driver = serialDriverRef.current;
     if (!driver.isConnected()) {
       appendLog('serial', cmd, 'tx');
@@ -1167,20 +1167,40 @@ export default function App() {
     }
     try {
       if (connectionMode === 'openmv-vcp') {
-        const { output, scriptRunning } = await driver.execReplCommand(cmd, lineEnding, 1800);
+        const { output, scriptRunning, stoppedBeforeExec, timedOut } = await driver.execReplCommand(
+          cmd,
+          lineEnding,
+          2500
+        );
         setDeviceInfo((d) => ({ ...d, scriptRunning }));
-        if (output) {
+        if (!stoppedBeforeExec) {
+          appendLog(
+            'serial',
+            '[REPL] Could not stop running script on STM32H743 (USBDBG SCRIPT_STOP timed out). Click Stop, wait 1s, then Send again.',
+            'error'
+          );
+        } else if (output.trim()) {
           appendLog(
             'serial',
             output,
             output.includes('Traceback') || output.includes('Error:') ? 'error' : 'rx'
           );
+        } else if (timedOut) {
+          appendLog(
+            'serial',
+            '[REPL] Timed out waiting for output from STM32H743 (2.5s). Script may still be busy or no output was printed.',
+            'error'
+          );
+        } else {
+          appendLog('serial', '[REPL] Executed (no output printed).', 'info');
         }
       } else {
         await driver.sendReplText(cmd + lineEnding);
       }
     } catch (err) {
-      appendLog('system', `Serial TX error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog('serial', `[REPL] TX error: ${msg}`, 'error');
+      appendLog('system', `Serial TX error: ${msg}`, 'error');
     } finally {
       if (connectionMode === 'openmv-vcp') {
         controlsRef.current.isDeploying = prevDeploying;
@@ -2132,12 +2152,15 @@ export default function App() {
             const prevDeploying = controlsRef.current.isDeploying;
             controlsRef.current.isDeploying = true;
             try {
-              const { output, scriptRunning } = await driver.execReplCommand(
-                action.command,
-                ending,
-                1800
-              );
+              const { output, scriptRunning, stoppedBeforeExec, timedOut } =
+                await driver.execReplCommand(action.command, ending, 2500);
               setDeviceInfo((d) => ({ ...d, scriptRunning }));
+              if (!stoppedBeforeExec) {
+                return {
+                  ok: false,
+                  message: 'Could not stop running script before executing REPL command.',
+                };
+              }
               if (output) {
                 rxReply = output.trim();
                 appendLog(
@@ -2145,6 +2168,8 @@ export default function App() {
                   output,
                   output.includes('Traceback') || output.includes('Error:') ? 'error' : 'rx'
                 );
+              } else if (timedOut) {
+                appendLog('serial', '[REPL] Timed out waiting for output (2.5s).', 'error');
               }
             } finally {
               controlsRef.current.isDeploying = prevDeploying;
