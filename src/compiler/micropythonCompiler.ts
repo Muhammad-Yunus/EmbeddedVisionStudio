@@ -704,7 +704,7 @@ export function compileFlowGraphToMicroPython(
         if (colorFix === 'ov7670_colorbar') {
           initChunk.push('try:');
           initChunk.push('    if sensor.get_id() == 0x76:');
-          initChunk.push('        for _r, _v in ((0x11, 0x00), (0x6B, 0x0A), (0x1E, ' + hexByte(mvfpVal) + '), (0x3D, 0xC0), (0x40, 0xD0), (0x42, 0x08)):');
+          initChunk.push('        for _r, _v in ((0x11, 0x00), (0x6B, 0x0A), (0x1E, ' + hexByte(mvfpVal) + '), (0x13, 0xE0), (0x3D, 0x00), (0x40, 0xD0), (0x42, 0x08)):');
           initChunk.push('            sensor.__write_reg(_r, _v)');
           initChunk.push('except Exception:');
           initChunk.push('    pass');
@@ -770,11 +770,34 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('except Exception:');
         initChunk.push('    pass');
         initChunk.push('sensor.skip_frames(time=2000)');
-        initChunk.push('try:');
-        initChunk.push(`    sensor.set_auto_gain(${autoGain})`);
-        initChunk.push(`    sensor.set_auto_whitebal(${autoWhitebal})`);
-        initChunk.push('except Exception:');
-        initChunk.push('    pass');
+        if (colorFix === 'ov7670_colorbar') {
+          initChunk.push('try:');
+          initChunk.push('    if sensor.get_id() == 0x76:');
+          initChunk.push('        _regs = (0x01, 0x02, 0x12, 0x13, 0x15, 0x3A, 0x3D, 0x40, 0x41, 0x42, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x58, 0x6A, 0xB0)');
+          initChunk.push('        print("[EVS-DIAG] REGS:", " ".join("%02X=%02X" % (_r, sensor.__read_reg(_r)) for _r in _regs))');
+          initChunk.push('        _diag_img = sensor.snapshot()');
+          initChunk.push('        _dw, _dh = _diag_img.width(), _diag_img.height()');
+          initChunk.push('        _dmv = memoryview(_diag_img.bytearray())');
+          initChunk.push('        _and0, _and1, _or0, _or1 = 0xFF, 0xFF, 0x00, 0x00');
+          initChunk.push('        _bars = []');
+          initChunk.push('        for _i in range(8):');
+          initChunk.push('            _x = int((_i + 0.5) * _dw / 8)');
+          initChunk.push('            _y = _dh // 2');
+          initChunk.push('            _off = (_y * _dw + _x) * 2');
+          initChunk.push('            _b0, _b1 = _dmv[_off], _dmv[_off + 1]');
+          initChunk.push('            _and0 &= _b0; _and1 &= _b1; _or0 |= _b0; _or1 |= _b1');
+          initChunk.push('            _bars.append("B%d:%02X%02X%s" % (_i, _b0, _b1, _diag_img.get_pixel(_x, _y)))');
+          initChunk.push('        print("[EVS-DIAG] BARS:", " ".join(_bars))');
+          initChunk.push('        print("[EVS-DIAG] STUCK_HI=0x%02X/0x%02X (both=0x%02X) STUCK_LO=0x%02X/0x%02X" % (_and0, _and1, _and0 & _and1, (~_or0) & 0xFF, (~_or1) & 0xFF))');
+          initChunk.push('except Exception as _de:');
+          initChunk.push('    print("[EVS-DIAG] err:", _de)');
+        } else {
+          initChunk.push('try:');
+          initChunk.push(`    sensor.set_auto_gain(${autoGain})`);
+          initChunk.push(`    sensor.set_auto_whitebal(${autoWhitebal})`);
+          initChunk.push('except Exception:');
+          initChunk.push('    pass');
+        }
         initChunk.push(`print(${pyStr(`[EVS] Camera ${sensorName} ready — streaming frames`)})`);
         sensorAlreadyInit = true;
         break;
