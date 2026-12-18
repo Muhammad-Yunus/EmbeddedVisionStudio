@@ -1160,11 +1160,31 @@ export default function App() {
       appendLog('system', 'Cannot transmit serial bytes: no USB Serial port connected.', 'error');
       return;
     }
+    appendLog('serial', cmd, 'tx');
+    const prevDeploying = controlsRef.current.isDeploying;
+    if (connectionMode === 'openmv-vcp') {
+      controlsRef.current.isDeploying = true;
+    }
     try {
-      await driver.sendReplText(cmd + lineEnding);
-      appendLog('serial', cmd, 'tx');
+      if (connectionMode === 'openmv-vcp') {
+        const { output, scriptRunning } = await driver.execReplCommand(cmd, lineEnding, 1800);
+        setDeviceInfo((d) => ({ ...d, scriptRunning }));
+        if (output) {
+          appendLog(
+            'serial',
+            output,
+            output.includes('Traceback') || output.includes('Error:') ? 'error' : 'rx'
+          );
+        }
+      } else {
+        await driver.sendReplText(cmd + lineEnding);
+      }
     } catch (err) {
       appendLog('system', `Serial TX error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      if (connectionMode === 'openmv-vcp') {
+        controlsRef.current.isDeploying = prevDeploying;
+      }
     }
   };
 
@@ -2106,16 +2126,31 @@ export default function App() {
             };
           }
           const ending = action.lineEnding ?? '\r\n';
-          await driver.sendReplText(action.command + ending);
           appendLog('serial', action.command, 'tx');
           let rxReply = '';
           if (connectionMode === 'openmv-vcp') {
-            await new Promise((r) => setTimeout(r, 220));
-            const polled = await driver.pollTxBuffer().catch(() => '');
-            if (polled) {
-              rxReply = polled.trim();
-              appendLog('serial', rxReply, 'rx');
+            const prevDeploying = controlsRef.current.isDeploying;
+            controlsRef.current.isDeploying = true;
+            try {
+              const { output, scriptRunning } = await driver.execReplCommand(
+                action.command,
+                ending,
+                1800
+              );
+              setDeviceInfo((d) => ({ ...d, scriptRunning }));
+              if (output) {
+                rxReply = output.trim();
+                appendLog(
+                  'serial',
+                  output,
+                  output.includes('Traceback') || output.includes('Error:') ? 'error' : 'rx'
+                );
+              }
+            } finally {
+              controlsRef.current.isDeploying = prevDeploying;
             }
+          } else {
+            await driver.sendReplText(action.command + ending);
           }
           return {
             ok: true,

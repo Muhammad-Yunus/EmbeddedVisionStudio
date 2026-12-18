@@ -618,10 +618,111 @@ export class OpenMVSerialDriver {
     );
   }
 
+  private buildOpenMvReplPayload(rawCommand: string): string {
+    const trimmed = rawCommand.replace(/[\r\n]+$/g, '').trim();
+    if (!trimmed) return '';
+    const isStatement =
+      trimmed.includes('\n') ||
+      trimmed.includes(';') ||
+      /^(import|from|def|class|for|while|if|elif|else|try|except|finally|with|del|return|raise|pass|break|continue|global|nonlocal|assert|async)\b/.test(
+        trimmed
+      ) ||
+      /^[A-Za-z_][A-Za-z0-9_.,\s]*=(?!=)/.test(trimmed);
+    if (isStatement) {
+      return trimmed;
+    }
+    const quoted = JSON.stringify(trimmed);
+    return [
+      'try:',
+      `    _evs_r = eval(${quoted})`,
+      '    if _evs_r is not None:',
+      '        print(repr(_evs_r))',
+      'except SyntaxError:',
+      `    exec(${quoted})`,
+    ].join('\n');
+  }
+
   public async sendReplText(text: string): Promise<void> {
+    if (this.mode === 'openmv-vcp') {
+      const script = this.buildOpenMvReplPayload(text);
+      if (!script) return;
+      const bytes = new TextEncoder().encode(script);
+      await this.enqueue(async () => {
+        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+        await new Promise((r) => setTimeout(r, 80));
+        await this.drainTxBufferUnlocked(2);
+        await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
+        await new Promise((r) => setTimeout(r, 4));
+        for (let offset = 0; offset < bytes.length; offset += 4096) {
+          await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
+        }
+      });
+      return;
+    }
     const encoder = new TextEncoder();
     await this.enqueue(async () => {
       await this.writeRaw(encoder.encode(text));
+    });
+  }
+
+  public async execReplCommand(
+    text: string,
+    lineEnding = '\r\n',
+    timeoutMs = 1500
+  ): Promise<{ output: string; scriptRunning: boolean }> {
+    if (this.mode !== 'openmv-vcp') {
+      await this.sendReplText(text + lineEnding);
+      return { output: '', scriptRunning: false };
+    }
+    const script = this.buildOpenMvReplPayload(text);
+    if (!script) return { output: '', scriptRunning: false };
+    const bytes = new TextEncoder().encode(script);
+    return this.enqueue(async () => {
+      await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_STOP, 0));
+      await new Promise((r) => setTimeout(r, 80));
+      await this.drainTxBufferUnlocked(3);
+
+      await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_EXEC, bytes.length));
+      await new Promise((r) => setTimeout(r, 4));
+      for (let offset = 0; offset < bytes.length; offset += 4096) {
+        await this.writeRaw(bytes.subarray(offset, Math.min(bytes.length, offset + 4096)));
+      }
+
+      const deadline = performance.now() + timeoutMs;
+      let accumulated = '';
+      let lastDataAt = 0;
+      let running = true;
+
+      while (performance.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 55));
+        try {
+          const chunk = await this.pollTxBufferUnlocked();
+          if (chunk) {
+            accumulated += chunk;
+            lastDataAt = performance.now();
+          }
+          this.flushRxBuffer();
+          await this.writeRaw(this.buildHeader(USBDBG.SCRIPT_RUNNING, 4));
+          const runBytes = await this.readExact(4, 400);
+          running =
+            new DataView(runBytes.buffer, runBytes.byteOffset, runBytes.byteLength).getUint32(
+              0,
+              true
+            ) !== 0;
+          if (!running) {
+            const tail = await this.drainTxBufferUnlocked(2);
+            if (tail) accumulated += tail;
+            break;
+          }
+          if (lastDataAt > 0 && performance.now() - lastDataAt > 350) {
+            break;
+          }
+        } catch {
+          // Transient polling timeout — continue until deadline
+        }
+      }
+
+      return { output: accumulated, scriptRunning: running };
     });
   }
 
