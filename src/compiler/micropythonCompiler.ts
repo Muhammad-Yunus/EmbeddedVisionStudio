@@ -684,7 +684,14 @@ export function compileFlowGraphToMicroPython(
         const autoWhitebal = pyBool(node.params.autoWhitebal, true);
         const vflip = pyBool(node.params.vflip, false);
         const hmirror = pyBool(node.params.hmirror, false);
-        const colorFix = String(node.params.colorFix ?? 'ov7670_uv_swap');
+        const colorFix = String(node.params.colorFix ?? 'ov7670_isp_clean');
+        const autoGainBool = autoGain === 'True';
+        const autoWhitebalBool = autoWhitebal === 'True';
+        const vflipBool = vflip === 'True';
+        const hmirrorBool = hmirror === 'True';
+        const hexByte = (n: number) => `0x${n.toString(16).toUpperCase().padStart(2, '0')}`;
+        const mvfpVal = (vflipBool ? 0x10 : 0x00) | (hmirrorBool ? 0x20 : 0x00);
+        const com8Val = 0xe1 | (autoGainBool ? 0x04 : 0x00) | (autoWhitebalBool ? 0x02 : 0x00);
         initChunk.push(`# @init ${sanitizeComment(node.id)} (${sanitizeComment(node.title)} — Sensor: ${sensorName})`);
         initChunk.push('sensor.reset()');
         initChunk.push(`sensor.set_pixformat(sensor.${pixformat})`);
@@ -694,23 +701,56 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('        sensor.set_framebuffers(1)');
         initChunk.push('except Exception:');
         initChunk.push('    pass');
-        if (colorFix === 'ov7670_uv_swap') {
+        if (colorFix !== 'none') {
+          const tslbVal = colorFix === 'ov7670_byte_swap' ? 0x0c : 0x04;
+          const com10Val = colorFix === 'ov7670_pclk_inv' ? 0x10 : 0x00;
+          const com13Val = colorFix === 'ov7670_uv_swap' ? 0xc1 : 0xc0;
+          const regPairs: Array<[number, number]> = [
+            [0x09, 0x03], // COM2: 4x DVP output drive
+            [0x11, 0x01], // CLKRC: /2 prescaler
+            [0x6b, 0x4a], // DBLV: PLL x4 -> 24MHz internal DSP clock
+            [0x14, 0x38], // COM9: 16x AGC ceiling (fixes v4.4.1 128x noise)
+            [0x1e, mvfpVal], // MVFP: clear BLACK_SUN_EN (0x04) + apply vflip/hmirror
+            [0x41, 0x38], // COM16: EDGE | DENOISE | AWB_GAIN
+            [0x24, 0x78], // AEW: balanced upper AEC window
+            [0x25, 0x38], // AEB: balanced lower AEC window
+            [0x26, 0xc3], // VPT: AEC/AGC fast-mode step zone
+            [0xb1, 0x0c], // ABLC1: black level calibration
+            [0x76, 0xe1], // REG76: black/white pixel correction
+            [0x3a, tslbVal], // TSLB: normal or RGB565 byte-swap
+            [0x15, com10Val], // COM10: normal or PCLK polarity invert (vsync=1 preserved)
+            [0x3d, com13Val], // COM13: Gamma ON + Auto-UV (+ UV_SWAP if selected)
+          ];
+          if (pixformat === 'RGB565') {
+            regPairs.push([0x40, 0xd0], [0xc9, 0x40]); // COM15 full-range RGB565 + balanced SATCTR
+            if (colorFix === 'ov7670_mtx_rb') {
+              regPairs.push(
+                [0x4f, 0x3d],
+                [0x50, 0xa7],
+                [0x51, 0xe4],
+                [0x52, 0xb3],
+                [0x53, 0xb3],
+                [0x54, 0x00],
+                [0x58, 0xb3]
+              );
+            } else {
+              regPairs.push(
+                [0x4f, 0xb3],
+                [0x50, 0xb3],
+                [0x51, 0x00],
+                [0x52, 0x3d],
+                [0x53, 0xa7],
+                [0x54, 0xe4],
+                [0x58, 0x9e]
+              );
+            }
+          }
+          regPairs.push([0x13, com8Val]); // COM8: real AGC/AWB toggle (v4.4.1 stubs set_auto_*)
+          const pairTuples = regPairs.map(([r, regV]) => `(${hexByte(r)}, ${hexByte(regV)})`).join(', ');
           initChunk.push('try:');
           initChunk.push('    if sensor.get_id() == 0x76:');
-          initChunk.push('        sensor.__write_reg(0x3D, 0xC1)');
-          initChunk.push('except Exception:');
-          initChunk.push('    pass');
-        } else if (colorFix === 'ov7670_mtx_rb') {
-          initChunk.push('try:');
-          initChunk.push('    if sensor.get_id() == 0x76:');
-          initChunk.push('        for _r, _v in ((0x3D, 0xC0), (0x4F, 0x3D), (0x50, 0xA7), (0x51, 0xE4), (0x52, 0xB3), (0x53, 0xB3), (0x54, 0x00), (0x58, 0xB3)):');
+          initChunk.push(`        for _r, _v in (${pairTuples}):`);
           initChunk.push('            sensor.__write_reg(_r, _v)');
-          initChunk.push('except Exception:');
-          initChunk.push('    pass');
-        } else if (colorFix === 'ov7670_byte_swap') {
-          initChunk.push('try:');
-          initChunk.push('    if sensor.get_id() == 0x76:');
-          initChunk.push('        sensor.__write_reg(0x3A, 0x0C)');
           initChunk.push('except Exception:');
           initChunk.push('    pass');
         }

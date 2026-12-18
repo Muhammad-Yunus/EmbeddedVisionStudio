@@ -44,7 +44,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     name: 'Simple Camera to 0.96" LCD',
     category: 'AI & Vision',
     description:
-      'Demo default minimal: streaming langsung kamera DCMI (QQVGA RGB565) ke layar 0.96" ST7735 SPI4 (type=2, PE10 Active-LOW) dengan proteksi kontrol OV7670 (0x76) dan opsi koreksi warna biru/R↔B.',
+      'Demo default minimal: streaming langsung kamera DCMI (QQVGA RGB565) ke layar 0.96" ST7735 SPI4 (type=2, PE10 Active-LOW) dengan kalibrasi penuh ISP OV7670 (0x76: 24MHz PLL, 16x AGC, Black-Sun OFF, Gamma ON).',
     hardwareNotes: 'OV7670/OV5640 DCMI (QQVGA RGB565) · 0.96" ST7735 SPI4 (type=2, PE10)',
     nodes: [
       {
@@ -56,7 +56,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
           pixformat: 'RGB565',
           autoGain: true,
           autoWhitebal: true,
-          colorFix: 'ov7670_uv_swap',
+          colorFix: 'ov7670_isp_clean',
         },
       },
       {
@@ -78,7 +78,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       'Pipeline lengkap AI inspection: akuisisi kamera, koreksi lensa, inferensi TFLite Micro, decision logic dengan tombol K1, tampilan ST7735 (type=2), logger SD Card & alarm PWM.',
     hardwareNotes: 'OV7670/OV5640 DCMI · ST7735 SPI4 · SDMMC1 · Key K1 (PC13) · Buzzer (PB13)',
     nodes: [
-      { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV7670', framesize: 'QQVGA', pixformat: 'RGB565', colorFix: 'ov7670_uv_swap' } },
+      { id: 'cam', nodeType: 'camera_input', params: { sensor: 'OV7670', framesize: 'QQVGA', pixformat: 'RGB565', colorFix: 'ov7670_isp_clean' } },
       { id: 'preproc', nodeType: 'image_preprocessor', params: { filter: 'lens_corr', strength: 1.4, grayscale: false } },
       { id: 'tflite', nodeType: 'tflite_inference', params: { model: 'trained.tflite', minConfidence: 0.7, labels: 'labels.txt' } },
       { id: 'btn_k1', nodeType: 'push_button', params: { pin: 'PC13', pullMode: 'PULL_DOWN', triggerMode: 'momentary', debounceMs: 30 } },

@@ -210,10 +210,12 @@ const GLOBAL_PARAM_SELECTS: Record<string, SelectParamSpec> = {
   colorFix: {
     valueType: 'string',
     options: [
-      { value: 'ov7670_uv_swap', label: 'OV7670 Fix Blue/R↔B (COM13 UV-Swap 0xC1)' },
-      { value: 'ov7670_mtx_rb', label: 'OV7670 Fix Blue/R↔B (Matrix R↔B Swap)' },
-      { value: 'ov7670_byte_swap', label: 'OV7670 RGB565 Byte-Swap (TSLB 0x0C)' },
-      { value: 'none', label: 'None (Standard OpenMV Default)' },
+      { value: 'ov7670_isp_clean', label: 'OV7670 Full ISP Tune (No BlackSun + 16x AGC + 24MHz PLL)' },
+      { value: 'ov7670_uv_swap', label: 'OV7670 Full ISP + UV/R↔B Swap (COM13 0xC1)' },
+      { value: 'ov7670_byte_swap', label: 'OV7670 Full ISP + RGB565 Byte-Swap (TSLB 0x0C)' },
+      { value: 'ov7670_pclk_inv', label: 'OV7670 Full ISP + PCLK Edge Invert (COM10 0x10)' },
+      { value: 'ov7670_mtx_rb', label: 'OV7670 Full ISP + Matrix R↔B Swap' },
+      { value: 'none', label: 'None (Raw OpenMV v4.4.1 Default)' },
     ],
   },
   filter: {
