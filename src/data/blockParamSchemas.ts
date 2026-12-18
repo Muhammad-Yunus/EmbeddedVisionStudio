@@ -216,6 +216,7 @@ const GLOBAL_PARAM_SELECTS: Record<string, SelectParamSpec> = {
       { value: 'ov7670_byte_swap', label: 'OV7670 Full ISP + RGB565 Byte-Swap (TSLB 0x0C)' },
       { value: 'ov7670_pclk_inv', label: 'OV7670 Full ISP + Fix Blue + PCLK Invert (0xC1 + 0x10)' },
       { value: 'ov7670_mtx_rb', label: 'OV7670 Full ISP + Matrix R↔B Swap' },
+      { value: 'ov7670_colorbar', label: 'OV7670 DSP Colorbar Test (0x42=0x08 Hardware vs Firmware Check)' },
       { value: 'none', label: 'None (Raw OpenMV v4.4.1 Default)' },
     ],
   },

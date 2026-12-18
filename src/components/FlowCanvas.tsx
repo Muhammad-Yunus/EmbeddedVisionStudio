@@ -522,6 +522,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     };
   }, [handleFitView]);
 
+  const PORT_Y_OFFSET = 66.5;
+  const PORT_ROW_HEIGHT = 18;
+
   const getPortPosition = useCallback((node: FlowNode, portId: string, direction: 'in' | 'out') => {
     const list = direction === 'in' ? node.inputs : node.outputs;
     const idx = Math.max(
@@ -529,24 +532,41 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       list.findIndex((p) => p.id === portId)
     );
     const x = direction === 'in' ? node.x : node.x + node.width;
-    const y = node.y + 44 + idx * 19;
+    const y = node.y + PORT_Y_OFFSET + idx * PORT_ROW_HEIGHT;
     return { x, y };
   }, []);
 
+  // Clear selectedEdgeId if that edge was removed externally (e.g. node deletion or graph switch)
+  useEffect(() => {
+    if (selectedEdgeId && !edges.some((e) => e.id === selectedEdgeId)) {
+      setSelectedEdgeId(null);
+    }
+  }, [edges, selectedEdgeId]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
       if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'SELECT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
+        active?.tagName === 'INPUT' ||
+        active?.tagName === 'SELECT' ||
+        active?.tagName === 'TEXTAREA' ||
+        active?.isContentEditable
       ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        setSelectedEdgeId(null);
+        onSelectNode(null);
+        setWireDraft(null);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedEdgeId) {
+          e.preventDefault();
           onDeleteEdge(selectedEdgeId);
           setSelectedEdgeId(null);
         } else if (selectedNodeId) {
+          e.preventDefault();
           onDeleteNode(selectedNodeId);
           onSelectNode(null);
         }
@@ -570,7 +590,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('[data-node-card]')) return;
+    if ((e.target as HTMLElement).closest('[data-edge-id]')) return;
     if ((e.target as HTMLElement).closest('[data-canvas-ui]')) return;
+    containerRef.current?.focus({ preventScroll: true });
     onSelectNode(null);
     setSelectedEdgeId(null);
     dragRef.current = {
@@ -688,6 +710,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      tabIndex={-1}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}
@@ -695,7 +718,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       onWheel={handleWheel}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
-      className="relative flex-1 h-full studio-dot-grid overflow-hidden select-none cursor-grab active:cursor-grabbing"
+      className="relative flex-1 h-full studio-dot-grid overflow-hidden select-none outline-none cursor-grab active:cursor-grabbing"
     >
       {/* Top Floating Canvas Toolbar matching mockup exact layout */}
       <div
@@ -816,26 +839,70 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             const p2 = getPortPosition(tgt, edge.targetPortId, 'in');
             const d = buildBezierPath(p1.x, p1.y, p2.x, p2.y);
             const isSelected = selectedEdgeId === edge.id;
+            const midX = (p1.x + p2.x) / 2;
+            const midY = (p1.y + p2.y) / 2;
 
             return (
-              <g key={edge.id} className="pointer-events-auto cursor-pointer">
+              <g
+                key={edge.id}
+                data-edge-id={edge.id}
+                className="pointer-events-auto cursor-pointer"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  containerRef.current?.focus({ preventScroll: true });
+                  setSelectedEdgeId(edge.id);
+                  onSelectNode(null);
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                }}
+              >
+                {/* Wide invisible hit target for easy wire selection */}
                 <path
                   d={d}
                   fill="none"
                   stroke="transparent"
-                  strokeWidth={14}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedEdgeId(isSelected ? null : edge.id);
-                    onSelectNode(null);
-                  }}
+                  strokeWidth={16}
+                  pointerEvents="stroke"
                 />
+                {isSelected && (
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="rgba(243, 204, 56, 0.42)"
+                    strokeWidth={7}
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
+                )}
                 <path
                   d={d}
                   fill="none"
                   stroke={isSelected ? '#C99616' : '#8796AB'}
-                  strokeWidth={isSelected ? 2.4 : 1.7}
+                  strokeWidth={isSelected ? 2.6 : 1.7}
+                  strokeLinecap="round"
+                  pointerEvents="none"
                 />
+                {isSelected && (
+                  <g
+                    transform={`translate(${midX}, ${midY})`}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onDeleteEdge(edge.id);
+                      setSelectedEdgeId(null);
+                    }}
+                  >
+                    <title>Delete wire (or press Delete / Backspace)</title>
+                    <circle r={8} fill="#FFFFFF" stroke="#C99616" strokeWidth={1.6} />
+                    <path
+                      d="M -3 -3 L 3 3 M 3 -3 L -3 3"
+                      stroke="#B91C1C"
+                      strokeWidth={1.6}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                )}
               </g>
             );
           })}
@@ -896,6 +963,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               onPointerDown={(e) => {
                 if ((e.target as HTMLElement).closest('button, input, select')) return;
                 e.stopPropagation();
+                containerRef.current?.focus({ preventScroll: true });
                 onSelectNode(node.id);
                 setSelectedEdgeId(null);
                 dragRef.current = {
@@ -916,11 +984,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 onSelectNode(node.id);
                 onOpenNodeProperties(node.id);
               }}
-              className={`absolute pointer-events-auto rounded-[10px] bg-white border-[1.4px] shadow-[0_2px_6px_rgba(15,23,42,0.05)] transition-shadow ${
+              className={`absolute pointer-events-auto rounded-[10px] bg-white border-[1.5px] shadow-[0_2px_6px_rgba(15,23,42,0.05)] transition-shadow ${
                 isSelected ? 'ring-2 ring-[#F3CC38]/70 shadow-md z-10' : 'hover:shadow-sm'
               }`}
             >
-              {/* Fluent Pastel Header Band */}
+              {/* Fluent Pastel Header Band (fixed 28px height for deterministic port alignment) */}
               <div
                 style={{
                   backgroundColor: theme.headerBg,
@@ -928,11 +996,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   color: theme.headerText,
                 }}
                 title="Double-click to open Block Properties"
-                className="px-2.5 py-1.5 rounded-t-[8.5px] border-b flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
+                className="h-[28px] box-border px-2.5 rounded-t-[8.5px] border-b flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   {renderHeaderIcon(node.type)}
-                  <span className="text-[11px] font-semibold truncate">{node.title}</span>
+                  <span className="text-[11px] leading-[16px] font-semibold truncate">{node.title}</span>
                 </div>
                 {isSelected && (
                   <button
@@ -950,31 +1018,90 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 )}
               </div>
 
-              {/* Node Body */}
-              <div className="px-2.5 py-2 text-[10px] text-[#374151]">
-                <div className="font-semibold text-[10.5px] text-[#1F2328] truncate">
+              {/* Subtitle Row (fixed 28px box: 8px top + 16px line + 4px bottom) */}
+              <div className="px-2.5 pt-[8px] pb-[4px] text-[10px] text-[#374151]">
+                <div className="h-[16px] leading-[16px] font-semibold text-[10.5px] text-[#1F2328] truncate">
                   {node.subtitle}
                 </div>
+              </div>
 
-                {(node.inputs.length > 0 || node.outputs.length > 0) && (
-                  <div className="mt-1 flex items-start justify-between gap-2 min-h-[14px]">
-                    <div className="space-y-0.5">
-                      {node.inputs.map((p) => (
-                        <div key={p.id} className="text-[8.8px] text-[#6B7280] font-mono leading-[16px]">
-                          {p.label}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="space-y-0.5 text-right">
-                      {node.outputs.map((p) => (
-                        <div key={p.id} className="text-[8.8px] text-[#4B5563] font-mono leading-[16px]">
-                          {p.label}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+              {/* Port Rows — each socket pin is rendered INSIDE its own 18px row so pin & label stay pixel-aligned */}
+              {(node.inputs.length > 0 || node.outputs.length > 0) && (
+                <div className="flex flex-col">
+                  {Array.from({ length: Math.max(node.inputs.length, node.outputs.length) }).map((_, idx) => {
+                    const inPort = node.inputs[idx];
+                    const outPort = node.outputs[idx];
+                    return (
+                      <div
+                        key={idx}
+                        className="relative h-[18px] px-2.5 flex items-center justify-between gap-2"
+                      >
+                        {inPort ? (
+                          <div
+                            data-port-in
+                            data-node-id={node.id}
+                            data-port-id={inPort.id}
+                            className="flex items-center min-w-0"
+                          >
+                            <div
+                              data-port-in
+                              data-node-id={node.id}
+                              data-port-id={inPort.id}
+                              title={`Input: ${inPort.label} (${inPort.dataType})`}
+                              style={{ left: -6.5 }}
+                              className="absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full bg-white border-[2px] border-[#64748B] hover:border-[#C99616] hover:scale-125 transition-transform cursor-crosshair"
+                            />
+                            <span className="text-[8.8px] text-[#6B7280] font-mono leading-none truncate">
+                              {inPort.label}
+                            </span>
+                          </div>
+                        ) : (
+                          <span />
+                        )}
 
+                        {outPort ? (
+                          <div className="flex items-center justify-end min-w-0 ml-auto">
+                            <span className="text-[8.8px] text-[#4B5563] font-mono leading-none truncate text-right">
+                              {outPort.label}
+                            </span>
+                            <div
+                              title={`Drag from ${outPort.label} (${outPort.dataType}) to connect`}
+                              style={{ right: -6.5, borderColor: theme.accent }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                containerRef.current?.focus({ preventScroll: true });
+                                const pos = getPortPosition(node, outPort.id, 'out');
+                                dragRef.current = {
+                                  type: 'wire',
+                                  nodeId: node.id,
+                                  sourcePortId: outPort.id,
+                                  startX: e.clientX,
+                                  startY: e.clientY,
+                                  origX: pos.x,
+                                  origY: pos.y,
+                                };
+                                setWireDraft({
+                                  sourceNodeId: node.id,
+                                  sourcePortId: outPort.id,
+                                  x1: pos.x,
+                                  y1: pos.y,
+                                  x2: pos.x,
+                                  y2: pos.y,
+                                });
+                                containerRef.current?.setPointerCapture(e.pointerId);
+                              }}
+                              className="absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full bg-white border-[2px] hover:scale-125 transition-transform cursor-crosshair"
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Lower Node Body (Preview & Inline Parameters) */}
+              <div className="px-2.5 pb-2 pt-0.5 text-[10px] text-[#374151]">
                 {/* Display node places Preview switch above screen bezel matching mockup */}
                 {isDisplayNode && previewToggleRow}
 
@@ -1123,51 +1250,6 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 {/* Standard image-producing nodes place Preview switch at bottom */}
                 {!isDisplayNode && canRenderImagePreview && previewToggleRow}
               </div>
-
-              {/* Input Sockets (Left) */}
-              {node.inputs.map((port, idx) => (
-                <div
-                  key={port.id}
-                  data-port-in
-                  data-node-id={node.id}
-                  data-port-id={port.id}
-                  title={`Input: ${port.label} (${port.dataType})`}
-                  style={{ top: 44 + idx * 19 - 5 }}
-                  className="absolute -left-[5.5px] w-[10px] h-[10px] rounded-full bg-white border-[2px] border-[#64748B] hover:border-[#C99616] hover:scale-125 transition-transform cursor-crosshair"
-                />
-              ))}
-
-              {/* Output Sockets (Right) */}
-              {node.outputs.map((port, idx) => (
-                <div
-                  key={port.id}
-                  title={`Drag from ${port.label} (${port.dataType}) to connect`}
-                  style={{ top: 44 + idx * 19 - 5, borderColor: theme.accent }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    const pos = getPortPosition(node, port.id, 'out');
-                    dragRef.current = {
-                      type: 'wire',
-                      nodeId: node.id,
-                      sourcePortId: port.id,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      origX: pos.x,
-                      origY: pos.y,
-                    };
-                    setWireDraft({
-                      sourceNodeId: node.id,
-                      sourcePortId: port.id,
-                      x1: pos.x,
-                      y1: pos.y,
-                      x2: pos.x,
-                      y2: pos.y,
-                    });
-                    containerRef.current?.setPointerCapture(e.pointerId);
-                  }}
-                  className="absolute -right-[5.5px] w-[10px] h-[10px] rounded-full bg-white border-[2px] hover:scale-125 transition-transform cursor-crosshair"
-                />
-              ))}
             </div>
           );
         })}

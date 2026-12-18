@@ -981,10 +981,12 @@ async function startServer() {
       throw new Error(`Ukuran file firmware tidak valid (${bytes.length} bytes).`);
     }
 
-    // Verify ARM Cortex-M7 vector table (Initial SP in STM32H7 SRAM + Reset vector in Internal Flash 0x08000000..0x08200000)
+    // Verify ARM Cortex-M7 vector table (Initial SP in ITCM 64KB or DTCM/AXI/SRAM + Reset vector in Internal Flash 0x08000000..0x08200000)
     const initialSp = bytes.readUInt32LE(0);
     const resetVector = bytes.readUInt32LE(4);
-    const isValidSp = initialSp >= 0x20000000 && initialSp <= 0x38010000;
+    const isValidSp =
+      (initialSp >= 0x00000100 && initialSp <= 0x00010000) ||
+      (initialSp >= 0x20000000 && initialSp <= 0x38010000);
     const isValidReset = resetVector >= 0x08000000 && resetVector <= 0x08200000;
     if (!isValidSp || !isValidReset) {
       throw new Error(

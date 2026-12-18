@@ -269,7 +269,9 @@ export function validateStm32H7FirmwareImage(bytes: Uint8Array): {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sp = view.getUint32(0, true);
   const reset = view.getUint32(4, true);
-  const validSp = sp >= 0x20000000 && sp <= 0x38010000;
+  const validSp =
+    (sp >= 0x00000100 && sp <= 0x00010000) ||
+    (sp >= 0x20000000 && sp <= 0x38010000);
   const validReset = reset >= 0x08000000 && reset <= 0x08200000;
   if (!validSp || !validReset) {
     throw new Error(

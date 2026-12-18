@@ -1465,7 +1465,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
                   {classes.map((cls) => {
                     const clsSamples = samples.filter((s) => s.classId === cls.id);
                     return (
@@ -1539,14 +1539,18 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                               No real samples captured yet — use Webcam, OpenMV USB, or Upload
                             </div>
                           ) : (
-                            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                            <div className="grid grid-cols-[repeat(auto-fill,minmax(58px,1fr))] gap-1.5 max-h-[180px] overflow-y-auto pr-1">
                               {clsSamples.map((s) => (
-                                <div key={s.id} className="relative group shrink-0 w-14 h-14 rounded-md overflow-hidden border border-[#DCD6C8]">
+                                <div
+                                  key={s.id}
+                                  className="relative group h-14 rounded-md overflow-hidden border border-[#DCD6C8] bg-[#181B20]"
+                                >
                                   <img src={s.dataUrl} alt={cls.name} className="w-full h-full object-cover" />
                                   <button
                                     type="button"
+                                    title="Remove sample"
                                     onClick={() => setSamples((prev) => prev.filter((x) => x.id !== s.id))}
-                                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center text-[10px]"
+                                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center text-[10px] leading-none transition-opacity"
                                   >
                                     ×
                                   </button>

@@ -701,7 +701,14 @@ export function compileFlowGraphToMicroPython(
         initChunk.push('        sensor.set_framebuffers(1)');
         initChunk.push('except Exception:');
         initChunk.push('    pass');
-        if (colorFix !== 'none') {
+        if (colorFix === 'ov7670_colorbar') {
+          initChunk.push('try:');
+          initChunk.push('    if sensor.get_id() == 0x76:');
+          initChunk.push('        for _r, _v in ((0x11, 0x00), (0x6B, 0x0A), (0x1E, ' + hexByte(mvfpVal) + '), (0x3D, 0xC0), (0x40, 0xD0), (0x42, 0x08)):');
+          initChunk.push('            sensor.__write_reg(_r, _v)');
+          initChunk.push('except Exception:');
+          initChunk.push('    pass');
+        } else if (colorFix !== 'none') {
           const tslbVal = colorFix === 'ov7670_byte_swap' ? 0x0c : 0x04;
           const com10Val = colorFix === 'ov7670_pclk_inv' ? 0x10 : 0x00;
           const com13Val =
@@ -710,8 +717,8 @@ export function compileFlowGraphToMicroPython(
               : 0xc0;
           const regPairs: Array<[number, number]> = [
             [0x09, 0x03], // COM2: 4x DVP output drive
-            [0x11, 0x01], // CLKRC: /2 prescaler
-            [0x6b, 0x4a], // DBLV: PLL x4 -> 24MHz internal DSP clock
+            [0x11, 0x00], // CLKRC: /2 prescaler on v4.4.1 24MHz XCLK -> 12MHz (matches v4.3.3)
+            [0x6b, 0x0a], // DBLV: PLL bypass (avoid 48MHz overclock when XCLK=24MHz)
             [0x14, 0x38], // COM9: 16x AGC ceiling (fixes v4.4.1 128x noise)
             [0x1e, mvfpVal], // MVFP: clear BLACK_SUN_EN (0x04) + apply vflip/hmirror
             [0x41, 0x38], // COM16: EDGE | DENOISE | AWB_GAIN
