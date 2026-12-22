@@ -18,6 +18,8 @@ interface ConsolePanelProps {
   onSendSerialCommand: (cmd: string, lineEnding: string) => void | Promise<void>;
   onSelectProblemNode: (nodeId?: string) => void;
   isConnected: boolean;
+  connectionMode?: 'disconnected' | 'openmv-vcp' | 'micropython-repl' | 'uvc-camera';
+  onSendInterrupt?: () => void;
 }
 
 export const ConsolePanel: React.FC<ConsolePanelProps> = ({
@@ -29,6 +31,8 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   onSendSerialCommand,
   onSelectProblemNode,
   isConnected,
+  connectionMode = 'disconnected',
+  onSendInterrupt,
 }) => {
   const [activeTab, setActiveTab] = useState<'system' | 'serial' | 'problems'>('serial');
   const [autoScroll, setAutoScroll] = useState(true);
@@ -122,7 +126,13 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             }`}
           >
             <AlertTriangle
-              className={`w-3.5 h-3.5 ${problems.length > 0 ? 'text-[#D97706]' : ''}`}
+              className={`w-3.5 h-3.5 ${
+                problems.some((p) => p.severity === 'error')
+                  ? 'text-[#DC2626]'
+                  : problems.length > 0
+                    ? 'text-[#D97706]'
+                    : ''
+              }`}
             />
             <span>Problems [{problems.length}]</span>
           </button>
@@ -187,24 +197,35 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {problems.map((prob) => (
-                    <button
-                      key={prob.id}
-                      type="button"
-                      onClick={() => onSelectProblemNode(prob.nodeId)}
-                      className="w-full text-left px-2.5 py-1.5 rounded border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] flex items-center gap-2 text-[11.5px]"
-                    >
-                      <AlertTriangle
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          prob.severity === 'error' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                  {problems.map((prob) => {
+                    const isError = prob.severity === 'error';
+                    return (
+                      <button
+                        key={prob.id}
+                        type="button"
+                        onClick={() => onSelectProblemNode(prob.nodeId)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded border flex items-center gap-2 text-[11.5px] ${
+                          isError
+                            ? 'border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2]'
+                            : 'border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7]'
                         }`}
-                      />
-                      <span className="font-semibold uppercase text-[10px] text-[#92400E]">
-                        {prob.severity}
-                      </span>
-                      <span className="text-[#1F2328]">{prob.message}</span>
-                    </button>
-                  ))}
+                      >
+                        <AlertTriangle
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isError ? 'text-[#DC2626]' : 'text-[#D97706]'
+                          }`}
+                        />
+                        <span
+                          className={`font-semibold uppercase text-[10px] ${
+                            isError ? 'text-[#991B1B]' : 'text-[#92400E]'
+                          }`}
+                        >
+                          {prob.severity}
+                        </span>
+                        <span className="text-[#1F2328]">{prob.message}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )
             ) : visibleLogs.length === 0 ? (
@@ -214,60 +235,80 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                   : 'System log ready.'}
               </div>
             ) : (
-              visibleLogs.map((entry) => (
-                <div key={entry.id} className="whitespace-pre-wrap break-all">
-                  <span className="text-[#6B7280] mr-2">[{entry.timestamp}]</span>
-                  <span
-                    className={
-                      entry.direction === 'error'
-                        ? 'text-[#DC2626]'
+              visibleLogs.map((entry) => {
+                const textColorClass =
+                  entry.direction === 'error'
+                    ? 'text-[#DC2626]'
+                    : entry.direction === 'success'
+                      ? 'text-[#15803D]'
+                      : entry.direction === 'info'
+                        ? 'text-[#2563EB]'
                         : entry.direction === 'tx'
                           ? 'text-[#B45309]'
-                          : 'text-[#1F2328]'
-                    }
-                  >
-                    {entry.direction === 'tx' ? `> ${entry.text}` : entry.text}
-                  </span>
-                </div>
-              ))
+                          : 'text-[#1F2328]';
+                return (
+                  <div key={entry.id} className="whitespace-pre-wrap break-all">
+                    <span className="text-[#6B7280] mr-2">[{entry.timestamp}]</span>
+                    <span className={textColorClass}>
+                      {entry.direction === 'tx' ? `> ${entry.text}` : entry.text}
+                    </span>
+                  </div>
+                );
+              })
             )}
           </div>
 
-          {/* Bottom Serial Command Bar matching mockup */}
-          <form
-            onSubmit={handleSubmit}
-            className="px-3 py-2 bg-[#FAF9F5] border-t border-[#E8E4DA] flex items-center gap-2 shrink-0"
-          >
-            <input
-              type="text"
-              value={commandInput}
-              onChange={(e) => setCommandInput(e.target.value)}
-              placeholder={
-                isConnected
-                  ? 'Send serial command...'
-                  : 'Send serial command (connect STM32H743 USB first)...'
-              }
-              className="flex-1 h-8 px-3 rounded-md bg-white border border-[#DCD7CC] text-[12px] text-[#1F2328] placeholder-[#9CA3AF] focus:outline-none focus:border-[#C99513]"
-            />
-            <button
-              type="submit"
-              disabled={isSending}
-              className="h-8 px-4 rounded-md bg-[#C99513] hover:bg-[#B3830E] disabled:opacity-60 disabled:cursor-wait text-white text-[12px] font-semibold transition-colors whitespace-nowrap"
+          {/* Bottom Serial Command Bar (only visible on Serial Monitor tab) */}
+          {activeTab === 'serial' && (
+            <form
+              onSubmit={handleSubmit}
+              className="px-3 py-2 bg-[#FAF9F5] border-t border-[#E8E4DA] flex items-center gap-2 shrink-0"
             >
-              {isSending ? 'Sending...' : 'Send'}
-            </button>
-            <select
-              aria-label="Line Ending"
-              value={lineEnding}
-              onChange={(e) => setLineEnding(e.target.value as 'CRLF' | 'LF' | 'CR' | 'NONE')}
-              className="h-8 px-2.5 rounded-md bg-white border border-[#DCD7CC] text-[12px] text-[#374151] focus:outline-none focus:border-[#C99513]"
-            >
-              <option value="CRLF">NL &amp; CR</option>
-              <option value="LF">NL</option>
-              <option value="CR">CR</option>
-              <option value="NONE">None</option>
-            </select>
-          </form>
+              <input
+                type="text"
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                placeholder={
+                  connectionMode === 'openmv-vcp'
+                    ? 'Run Python via OpenMV USBDBG (e.g. print(1+1))...'
+                    : connectionMode === 'micropython-repl'
+                      ? 'Send Python to MicroPython REPL...'
+                      : isConnected
+                        ? 'Send serial command...'
+                        : 'Send serial command (connect STM32H743 USB first)...'
+                }
+                className="flex-1 h-8 px-3 rounded-md bg-white border border-[#DCD7CC] text-[12px] font-mono text-[#1F2328] placeholder-[#9CA3AF] focus:outline-none focus:border-[#C99513]"
+              />
+              {connectionMode === 'micropython-repl' && onSendInterrupt && (
+                <button
+                  type="button"
+                  onClick={onSendInterrupt}
+                  title="Send Ctrl-C to stop running main.py"
+                  className="h-8 px-2.5 rounded-md border border-[#DCD7CC] bg-white hover:bg-[#FEF2F2] hover:border-[#FCA5A5] text-[#374151] hover:text-[#B91C1C] text-[11.5px] font-mono font-semibold transition-colors whitespace-nowrap"
+                >
+                  Ctrl-C
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={isSending}
+                className="h-8 px-4 rounded-md bg-[#C99513] hover:bg-[#B3830E] disabled:opacity-60 disabled:cursor-wait text-white text-[12px] font-semibold transition-colors whitespace-nowrap"
+              >
+                {isSending ? 'Sending...' : 'Send'}
+              </button>
+              <select
+                aria-label="Line Ending"
+                value={lineEnding}
+                onChange={(e) => setLineEnding(e.target.value as 'CRLF' | 'LF' | 'CR' | 'NONE')}
+                className="h-8 px-2.5 rounded-md bg-white border border-[#DCD7CC] text-[12px] text-[#374151] focus:outline-none focus:border-[#C99513]"
+              >
+                <option value="CRLF">NL &amp; CR</option>
+                <option value="LF">NL</option>
+                <option value="CR">CR</option>
+                <option value="NONE">None</option>
+              </select>
+            </form>
+          )}
         </>
       )}
     </section>

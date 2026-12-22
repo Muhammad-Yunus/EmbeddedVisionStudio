@@ -71,6 +71,204 @@ const PAD_RING_COLOR: Record<PinCategory, string> = {
   unassigned: '#C8A23E',
 };
 
+type SignalKey =
+  | 'power'
+  | 'ground'
+  | 'dcmi'
+  | 'lcd'
+  | 'i2c'
+  | 'spi'
+  | 'qspi'
+  | 'uart'
+  | 'can'
+  | 'usb'
+  | 'sd'
+  | 'timer'
+  | 'analog'
+  | 'system'
+  | 'gpio'
+  | 'free';
+
+interface SignalStyle {
+  key: SignalKey;
+  label: string;
+  bg: string;
+  border: string;
+  text: string;
+  fnText: string;
+  dot: string;
+}
+
+const SIGNAL_STYLES: Record<SignalKey, SignalStyle> = {
+  power: {
+    key: 'power',
+    label: 'Power',
+    bg: '#FEE2E2',
+    border: '#FCA5A5',
+    text: '#991B1B',
+    fnText: '#B91C1C',
+    dot: '#DC2626',
+  },
+  ground: {
+    key: 'ground',
+    label: 'GND',
+    bg: '#374151',
+    border: '#1F2937',
+    text: '#FFFFFF',
+    fnText: '#D1D5DB',
+    dot: '#9CA3AF',
+  },
+  dcmi: {
+    key: 'dcmi',
+    label: 'Camera / DCMI',
+    bg: '#ECFEFF',
+    border: '#A5F3FC',
+    text: '#155E75',
+    fnText: '#0E7490',
+    dot: '#06B6D4',
+  },
+  lcd: {
+    key: 'lcd',
+    label: 'LCD / TFT',
+    bg: '#E0F2FE',
+    border: '#7DD3FC',
+    text: '#0C4A6E',
+    fnText: '#0369A1',
+    dot: '#0284C7',
+  },
+  i2c: {
+    key: 'i2c',
+    label: 'I2C',
+    bg: '#ECFDF5',
+    border: '#6EE7B7',
+    text: '#065F46',
+    fnText: '#047857',
+    dot: '#10B981',
+  },
+  spi: {
+    key: 'spi',
+    label: 'SPI',
+    bg: '#EFF6FF',
+    border: '#93C5FD',
+    text: '#1E40AF',
+    fnText: '#1D4ED8',
+    dot: '#3B82F6',
+  },
+  qspi: {
+    key: 'qspi',
+    label: 'QSPI / Flash',
+    bg: '#EEF2FF',
+    border: '#A5B4FC',
+    text: '#3730A3',
+    fnText: '#4338CA',
+    dot: '#6366F1',
+  },
+  uart: {
+    key: 'uart',
+    label: 'USART / UART',
+    bg: '#F5F3FF',
+    border: '#C4B5FD',
+    text: '#5B21B6',
+    fnText: '#6D28D9',
+    dot: '#8B5CF6',
+  },
+  can: {
+    key: 'can',
+    label: 'FDCAN',
+    bg: '#FDF2F8',
+    border: '#F9A8D4',
+    text: '#9D174D',
+    fnText: '#BE185D',
+    dot: '#EC4899',
+  },
+  usb: {
+    key: 'usb',
+    label: 'USB',
+    bg: '#FAE8FF',
+    border: '#E879F9',
+    text: '#701A75',
+    fnText: '#86198F',
+    dot: '#D946EF',
+  },
+  sd: {
+    key: 'sd',
+    label: 'SDMMC / SD',
+    bg: '#FFF7ED',
+    border: '#FDBA74',
+    text: '#9A3412',
+    fnText: '#C2410C',
+    dot: '#F97316',
+  },
+  timer: {
+    key: 'timer',
+    label: 'TIM / PWM',
+    bg: '#FEF9C3',
+    border: '#FDE047',
+    text: '#713F12',
+    fnText: '#854D0E',
+    dot: '#CA8A04',
+  },
+  analog: {
+    key: 'analog',
+    label: 'ADC / DAC',
+    bg: '#F7FEE7',
+    border: '#BEF264',
+    text: '#365314',
+    fnText: '#4D7C0F',
+    dot: '#65A30D',
+  },
+  system: {
+    key: 'system',
+    label: 'SYS / SWD',
+    bg: '#F3E8FF',
+    border: '#D8B4FE',
+    text: '#581C87',
+    fnText: '#7E22CE',
+    dot: '#A855F7',
+  },
+  gpio: {
+    key: 'gpio',
+    label: 'GPIO / LED / BTN',
+    bg: '#DCFCE7',
+    border: '#86EFAC',
+    text: '#14532D',
+    fnText: '#15803D',
+    dot: '#22C55E',
+  },
+  free: {
+    key: 'free',
+    label: 'Unassigned',
+    bg: '#FAF9F6',
+    border: '#E7E2D6',
+    text: '#374151',
+    fnText: '#9CA3AF',
+    dot: '#D1D5DB',
+  },
+};
+
+function getPinSignalStyle(pin?: Stm32PinConfig): SignalStyle {
+  if (!pin) return SIGNAL_STYLES.free;
+  const fn = (pin.activeFunction || '').toUpperCase();
+  const port = (pin.portName || '').toUpperCase();
+
+  if (pin.category === 'ground' || port === 'GND' || fn === 'GND') return SIGNAL_STYLES.ground;
+  if (pin.category === 'power' || ['5V', '3V3', 'VBAT', 'VREF+'].includes(port)) return SIGNAL_STYLES.power;
+  if (fn === 'UNASSIGNED' || fn === '') return SIGNAL_STYLES.free;
+  if (/DCMI|DVP/.test(fn)) return SIGNAL_STYLES.dcmi;
+  if (/LCD|TFT/.test(fn)) return SIGNAL_STYLES.lcd;
+  if (/I2C/.test(fn)) return SIGNAL_STYLES.i2c;
+  if (/QSPI|FLASH/.test(fn)) return SIGNAL_STYLES.qspi;
+  if (/SPI/.test(fn)) return SIGNAL_STYLES.spi;
+  if (/USART|UART/.test(fn)) return SIGNAL_STYLES.uart;
+  if (/FDCAN|CAN/.test(fn)) return SIGNAL_STYLES.can;
+  if (/USB/.test(fn)) return SIGNAL_STYLES.usb;
+  if (/^SD_/.test(fn) || pin.peripheralGroup === 'SD') return SIGNAL_STYLES.sd;
+  if (/TIM\d|PWM/.test(fn)) return SIGNAL_STYLES.timer;
+  if (/ADC|DAC/.test(fn) || pin.category === 'analog') return SIGNAL_STYLES.analog;
+  if (/NRST|SWO|SWD|TRACE|BOOT/.test(fn) || pin.category === 'system') return SIGNAL_STYLES.system;
+  return SIGNAL_STYLES.gpio;
+}
+
 const AVAILABLE_SW_MODULES = ['sensor', 'image', 'time', 'pyb', 'machine', 'tf', 'lcd', 'os', 'ujson', 'math', 'ustruct'];
 
 /**
@@ -1313,14 +1511,14 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
       {/* Self-Contained WeAct STM32H743VIT6 Hardware Pinout Reference Modal */}
       {showPhotoModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 sm:p-6"
           onClick={() => setShowPhotoModal(false)}
         >
           <div
-            className="bg-white rounded-xl border border-[#E7E2D6] max-w-2xl w-full p-4 shadow-2xl max-h-[82vh] flex flex-col"
+            className="bg-white rounded-xl border border-[#E7E2D6] max-w-4xl w-full p-4 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-3 shrink-0">
+            <div className="flex items-center justify-between mb-2.5 shrink-0">
               <div>
                 <h3 className="text-sm font-semibold text-[#1F2328]">
                   WeAct Studio STM32H743VIT6 — Complete 2×21 Dual-Row Pinout Reference
@@ -1337,32 +1535,115 @@ export const PinoutPanel: React.FC<PinoutPanelProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="overflow-y-auto grid grid-cols-2 gap-3 text-[11px] font-mono">
-              {(['left', 'right'] as const).map((side) => (
-                <div key={side} className="border border-[#E7E2D6] rounded-lg overflow-hidden">
-                  <div className="px-2.5 py-1.5 bg-[#FBF9F1] border-b border-[#E7E2D6] font-semibold text-[#1F2328] uppercase">
-                    {side === 'left' ? 'Left Header (Outer / Inner)' : 'Right Header (Inner / Outer)'}
+
+            {/* Signal / Protocol Color Legend */}
+            <div className="mb-3 flex flex-wrap items-center gap-1.5 shrink-0">
+              {(Object.keys(SIGNAL_STYLES) as SignalKey[])
+                .filter((key) => pins.some((p) => getPinSignalStyle(p).key === key))
+                .map((key) => {
+                  const st = SIGNAL_STYLES[key];
+                  return (
+                    <span
+                      key={key}
+                      style={{
+                        backgroundColor: st.bg,
+                        borderColor: st.border,
+                        color: st.text,
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-medium leading-none"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: st.dot }}
+                      />
+                      {st.label}
+                    </span>
+                  );
+                })}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[10.5px] font-mono items-start">
+              {(['left', 'right'] as const).map((side) => {
+                const col1Label = side === 'left' ? 'OUTER' : 'INNER';
+                const col2Label = side === 'left' ? 'INNER' : 'OUTER';
+                const renderPinCell = (pin?: Stm32PinConfig) => {
+                  const st = getPinSignalStyle(pin);
+                  const rawFn = pin && pin.activeFunction !== 'Unassigned' ? pin.activeFunction : '';
+                  const fn = pin && rawFn.toUpperCase() === pin.portName.toUpperCase() ? '' : rawFn;
+                  return (
+                    <div
+                      title={
+                        pin
+                          ? `${pin.portName}${rawFn ? ` — ${rawFn}` : ' (Unassigned)'} [${st.label}]`
+                          : ''
+                      }
+                      style={{
+                        backgroundColor: st.bg,
+                        borderColor: st.border,
+                        color: st.text,
+                      }}
+                      className="px-2 py-1 rounded-[5px] border flex items-center justify-start gap-1.5 min-w-0 leading-tight"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: st.dot }}
+                      />
+                      <strong className="shrink-0 min-w-[38px]">{pin?.portName}</strong>
+                      {fn && (
+                        <span
+                          style={{ color: st.fnText }}
+                          className="text-[9.5px] font-medium truncate"
+                        >
+                          {fn}
+                        </span>
+                      )}
+                    </div>
+                  );
+                };
+
+                return (
+                  <div key={side} className="border border-[#E7E2D6] rounded-lg bg-white">
+                    <div className="sticky top-0 z-10 rounded-t-lg overflow-hidden">
+                      <div className="px-2.5 py-1.5 bg-[#FBF9F1] border-b border-[#E7E2D6] font-semibold text-[#1F2328] uppercase flex items-center justify-between">
+                        <span>{side === 'left' ? 'Left Header' : 'Right Header'}</span>
+                        <span className="text-[9.5px] font-normal text-[#6B7280]">
+                          {col1Label} | {col2Label}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[24px_1fr_1fr] bg-[#F6F3E9] border-b border-[#EAE5D7] text-[9.5px] font-semibold text-[#6B7280] uppercase">
+                        <span className="py-1 text-center border-r border-[#EAE5D7]">#</span>
+                        <span className="py-1 pl-2 pr-2.5 border-r border-[#DCD5C6]">{col1Label}</span>
+                        <span className="py-1 pl-2.5 pr-2">{col2Label}</span>
+                      </div>
+                    </div>
+                    <div className="divide-y divide-[#F3EFE6]">
+                      {Array.from({ length: 21 }).map((_, rowIdx) => {
+                        const rowPins = pins.filter((p) => p.side === side && p.index === rowIdx);
+                        const first = rowPins.find((p) => p.row === (side === 'left' ? 'outer' : 'inner'));
+                        const second = rowPins.find((p) => p.row === (side === 'left' ? 'inner' : 'outer'));
+                        return (
+                          <div
+                            key={rowIdx}
+                            className="grid grid-cols-[24px_1fr_1fr] items-stretch"
+                          >
+                            <span className="text-[#9CA3AF] text-[9.5px] flex items-center justify-center tabular-nums border-r border-[#F3EFE6]">
+                              {rowIdx + 1}
+                            </span>
+                            <div className="py-0.5 pl-1.5 pr-2.5 border-r border-[#E7E2D6] min-w-0">
+                              {renderPinCell(first)}
+                            </div>
+                            <div className="py-0.5 pl-2.5 pr-1.5 min-w-0">
+                              {renderPinCell(second)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="divide-y divide-[#F3EFE6]">
-                    {Array.from({ length: 21 }).map((_, rowIdx) => {
-                      const rowPins = pins.filter((p) => p.side === side && p.index === rowIdx);
-                      const first = rowPins.find((p) => p.row === (side === 'left' ? 'outer' : 'inner'));
-                      const second = rowPins.find((p) => p.row === (side === 'left' ? 'inner' : 'outer'));
-                      return (
-                        <div key={rowIdx} className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]">
-                          <span className="text-[#9CA3AF] w-4">#{rowIdx + 1}</span>
-                          <span className="flex-1 truncate text-[#1F2328]">
-                            <strong>{first?.portName}</strong> {first && first.activeFunction !== 'Unassigned' ? `(${first.activeFunction})` : ''}
-                          </span>
-                          <span className="flex-1 truncate text-right text-[#374151]">
-                            <strong>{second?.portName}</strong> {second && second.activeFunction !== 'Unassigned' ? `(${second.activeFunction})` : ''}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
+              </div>
             </div>
           </div>
         </div>

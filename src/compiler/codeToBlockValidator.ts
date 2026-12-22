@@ -96,9 +96,56 @@ function tryParseMappedLineEdit(
       if (mConf && node.type === 'tflite_inference' && /^if\s+_best\[1\]\s*>=/.test(c)) {
         return [{ key: 'minConfidence', value: Number(mConf[1]) }];
       }
+      const mDet = /thresholds=\[\(math\.ceil\((\d+(?:\.\d+)?)\s*\*\s*255\),\s*255\)\]/.exec(e);
+      if (mDet && node.type === 'object_detection' && /thresholds=\[\(math\.ceil\(/.test(c)) {
+        return [{ key: 'threshold', value: Number(mDet[1]) }];
+      }
       const mCls = /^if\s+_top\[1\]\s*>=\s*(\d+(?:\.\d+)?):$/.exec(e);
       if (mCls && node.type === 'classification' && /^if\s+_top\[1\]\s*>=/.test(c)) {
         return [{ key: 'minScore', value: Number(mCls[1]) }];
+      }
+      const mSmul = /scale_mul=(\d+(?:\.\d+)?)/.exec(e);
+      if (mSmul && node.type === 'classification' && /scale_mul=/.test(c)) {
+        return [{ key: 'scaleMul', value: Number(mSmul[1]) }];
+      }
+      const mSegIdx = /^if\s+len\(_seg_list\)\s*>\s*(\d+):$/.exec(e);
+      if (mSegIdx && node.type === 'semantic_segmentation' && /^if\s+len\(_seg_list\)\s*>/.test(c)) {
+        return [{ key: 'classIndex', value: Number(mSegIdx[1]) }];
+      }
+      const mSegTh = /find_blobs\(\[\((\d+),\s*255\)\]/.exec(e);
+      if (mSegTh && node.type === 'semantic_segmentation' && /find_blobs\(\[\(/.test(c)) {
+        return [{ key: 'threshold', value: Number(mSegTh[1]) }];
+      }
+      const mLblFile = /^labels_\w+\s*=\s*\[l\.rstrip\([^)]+\)\s+for\s+l\s+in\s+open\("([^"]+)"\)/.exec(e);
+      if (mLblFile && (node.type === 'tflite_inference' || node.type === 'classification' || node.type === 'object_detection') && /^labels_\w+\s*=/.test(c)) {
+        return [{ key: 'labels', value: mLblFile[1] }];
+      }
+      const mPoseScore = /_ks\s*>=\s*(\d+(?:\.\d+)?)/.exec(e);
+      if (mPoseScore && node.type === 'pose_estimation' && /_ks\s*>=/.test(c)) {
+        return [{ key: 'minScore', value: Number(mPoseScore[1]) }];
+      }
+      return null;
+    }
+
+    case 'video_reader': {
+      const mPath = /^reader_\w+\s*=\s*image\.ImageReader\("([^"]+)"\)$/.exec(e);
+      if (mPath && /^reader_\w+\s*=\s*image\.ImageReader\(/.test(c)) {
+        return [{ key: 'path', value: mPath[1] }];
+      }
+      const mLoop = /next_frame\(copy_to_fb=True,\s*loop=(True|False)\)/.exec(e);
+      if (mLoop && /next_frame\(/.test(c)) {
+        return [{ key: 'loop', value: mLoop[1] === 'True' }];
+      }
+      return null;
+    }
+
+    case 'image_file_loader': {
+      const mImg = /^static_img_\w+\s*=\s*image\.Image\("([^"]+)",\s*copy_to_fb=(True|False)\)$/.exec(e);
+      if (mImg && /^static_img_\w+\s*=\s*image\.Image\(/.test(c)) {
+        return [
+          { key: 'path', value: mImg[1] },
+          { key: 'copyToFb', value: mImg[2] === 'True' },
+        ];
       }
       return null;
     }
@@ -122,6 +169,29 @@ function tryParseMappedLineEdit(
           { key: 'engine', value: mCas[1] === 'eye' ? 'haar_eye' : 'haar_frontalface' },
           { key: 'stages', value: Number(mCas[2]) },
         ];
+      }
+      const mFeat = /find_features\(cascade_\w+,\s*threshold=(\d+(?:\.\d+)?),\s*scale_factor=(\d+(?:\.\d+)?)\)/.exec(e);
+      if (mFeat && /find_features\(cascade_/.test(c)) {
+        return [
+          { key: 'threshold', value: Number(mFeat[1]) },
+          { key: 'scaleFactor', value: Number(mFeat[2]) },
+        ];
+      }
+      const mFomoFace = /thresholds=\[\(math\.ceil\((\d+(?:\.\d+)?)\s*\*\s*255\),\s*255\)\]/.exec(e);
+      if (mFomoFace && /thresholds=\[\(math\.ceil\(/.test(c)) {
+        return [{ key: 'threshold', value: Number(mFomoFace[1]) }];
+      }
+      return null;
+    }
+
+    case 'face_recognition': {
+      const mSamples = /^for\s+_i\s+in\s+range\(1,\s*(\d+)\):$/.exec(e);
+      if (mSamples && /^for\s+_i\s+in\s+range\(1,/.test(c)) {
+        return [{ key: 'samplesPerSubject', value: Math.max(1, Number(mSamples[1]) - 1) }];
+      }
+      const mMaxDist = /^_best_name,\s*_best_dist\s*=\s*"unknown",\s*(\d+)$/.exec(e);
+      if (mMaxDist && /^_best_name,\s*_best_dist\s*=/.test(c)) {
+        return [{ key: 'maxDistance', value: Number(mMaxDist[1]) }];
       }
       return null;
     }
@@ -198,6 +268,22 @@ function tryParseMappedLineEdit(
           { key: 'pin', value: mCh[2].toUpperCase() },
         ];
       }
+      const mAng = /^_ang_\w+\s*=\s*max\((-?\d+(?:\.\d+)?),\s*min\((-?\d+(?:\.\d+)?),\s*float\(/.exec(e);
+      if (mAng && /^_ang_\w+\s*=\s*max\(/.test(c)) {
+        return [
+          { key: 'minDeg', value: Number(mAng[1]) },
+          { key: 'maxDeg', value: Number(mAng[2]) },
+        ];
+      }
+      const mDuty = /^_duty_\w+\s*=\s*5\.0\s*\+\s*\(\(_ang_\w+\s*-\s*\((-?\d+(?:\.\d+)?)\)\)\s*\/\s*\((\d+(?:\.\d+)?)\)\)\s*\*\s*5\.0$/.exec(e);
+      if (mDuty && /^_duty_\w+\s*=\s*5\.0\s*\+/.test(c)) {
+        const minDeg = Number(mDuty[1]);
+        const span = Number(mDuty[2]);
+        return [
+          { key: 'minDeg', value: minDeg },
+          { key: 'maxDeg', value: Number((minDeg + span).toFixed(4)) },
+        ];
+      }
       return null;
     }
 
@@ -205,6 +291,14 @@ function tryParseMappedLineEdit(
       const mPin = /^led_\w+\s*=\s*_open_pin\("(P[A-K]\d{1,2})",\s*pyb\.Pin\.OUT_PP\)$/.exec(e);
       if (mPin && /^led_\w+\s*=\s*_open_pin\(/.test(c)) {
         return [{ key: 'pin', value: mPin[1].toUpperCase() }];
+      }
+      const mInit = /^led_\w+\.value\((0|1)\)$/.exec(e);
+      if (mInit && /^led_\w+\.value\((0|1)\)$/.test(c)) {
+        return [{ key: 'activeHigh', value: mInit[1] === '0' }];
+      }
+      const mAct = /^led_\w+\.value\((1|0)\s+if\s+bool\(/.exec(e);
+      if (mAct && /^led_\w+\.value\(/.test(c)) {
+        return [{ key: 'activeHigh', value: mAct[1] === '1' }];
       }
       return null;
     }
@@ -216,6 +310,10 @@ function tryParseMappedLineEdit(
           { key: 'pin', value: mPin[1].toUpperCase() },
           { key: 'pullMode', value: mPin[2] },
         ];
+      }
+      const mDeb = /ticks_diff\(_now_\w+,\s*btn_t_\w+\)\s*>=\s*(\d+)/.exec(e);
+      if (mDeb && /ticks_diff\(_now_\w+,\s*btn_t_/.test(c)) {
+        return [{ key: 'debounceMs', value: Number(mDeb[1]) }];
       }
       return null;
     }
@@ -258,6 +356,40 @@ function tryParseMappedLineEdit(
       const mBgr = /^_lcd_\w+\.init\(type=2,\s*bgr=(True|False)\)$/.exec(e);
       if (mBgr && /^_lcd_\w+\.init\(type=2,\s*bgr=/.test(c)) {
         return [{ key: 'bgr', value: mBgr[1] === 'True' }];
+      }
+      const mRect = /\.draw_rectangle\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),/.exec(e);
+      if (mRect && /\.draw_rectangle\(\d+,\s*\d+,\s*\d+,\s*\d+,/.test(c)) {
+        return [
+          { key: 'shapeX', value: Number(mRect[1]) },
+          { key: 'shapeY', value: Number(mRect[2]) },
+          { key: 'shapeW', value: Number(mRect[3]) },
+          { key: 'shapeH', value: Number(mRect[4]) },
+        ];
+      }
+      const mCirc = /\.draw_circle\((\d+),\s*(\d+),\s*(\d+),/.exec(e);
+      if (mCirc && /\.draw_circle\(\d+,\s*\d+,\s*\d+,/.test(c)) {
+        return [
+          { key: 'shapeX', value: Number(mCirc[1]) },
+          { key: 'shapeY', value: Number(mCirc[2]) },
+          { key: 'shapeW', value: Number(mCirc[3]) },
+        ];
+      }
+      const mLine = /\.draw_line\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),/.exec(e);
+      if (mLine && /\.draw_line\(\d+,\s*\d+,\s*\d+,\s*\d+,/.test(c)) {
+        return [
+          { key: 'shapeX', value: Number(mLine[1]) },
+          { key: 'shapeY', value: Number(mLine[2]) },
+          { key: 'shapeW', value: Number(mLine[3]) },
+          { key: 'shapeH', value: Number(mLine[4]) },
+        ];
+      }
+      const mCross = /\.draw_cross\((\d+),\s*(\d+),.*size=(\d+)/.exec(e);
+      if (mCross && /\.draw_cross\(\d+,\s*\d+,.*size=\d+/.test(c)) {
+        return [
+          { key: 'shapeX', value: Number(mCross[1]) },
+          { key: 'shapeY', value: Number(mCross[2]) },
+          { key: 'shapeW', value: Number(mCross[3]) },
+        ];
       }
       return null;
     }
@@ -312,6 +444,343 @@ function tryParseMappedLineEdit(
           { key: 'operation', value: mOp[1] },
           { key: 'kernelSize', value: Number(mOp[2]) },
           { key: 'threshold', value: Number(mOp[3]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'object_tracker': {
+      const mTr = /^tracker_\w+\s*=\s*_CentroidTracker\(max_dist=(\d+(?:\.\d+)?),\s*max_disappeared=(\d+)\)$/.exec(e);
+      if (mTr && /^tracker_\w+\s*=\s*_CentroidTracker\(/.test(c)) {
+        return [
+          { key: 'maxDistPx', value: Number(mTr[1]) },
+          { key: 'maxDisappeared', value: Number(mTr[2]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'counting_line': {
+      const mLine = /^line_\w+\s*=\s*\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)$/.exec(e);
+      if (mLine && /^line_\w+\s*=\s*\(/.test(c)) {
+        return [
+          { key: 'x1', value: Number(mLine[1]) },
+          { key: 'y1', value: Number(mLine[2]) },
+          { key: 'x2', value: Number(mLine[3]) },
+          { key: 'y2', value: Number(mLine[4]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'polygon_zone': {
+      const mThr = /^v_\w+\s*=\s*\(v_\w+\s*>=\s*(\d+)\)$/.exec(e);
+      if (mThr && /^v_\w+\s*=\s*\(v_\w+\s*>=/.test(c)) {
+        return [{ key: 'alertThreshold', value: Number(mThr[1]) }];
+      }
+      return null;
+    }
+
+    case 'blob_detector': {
+      const mTh = /^thresholds_\w+\s*=\s*\[\((-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\)\]$/.exec(e);
+      if (mTh && /^thresholds_\w+\s*=/.test(c)) {
+        return [{ key: 'labThreshold', value: mTh.slice(1, 7).join(',') }];
+      }
+      const mFind = /find_blobs\(thresholds_\w+,\s*pixels_threshold=(\d+),\s*area_threshold=(\d+),\s*merge=(True|False)\)/.exec(e);
+      if (mFind && /find_blobs\(thresholds_/.test(c)) {
+        return [
+          { key: 'pixelsThreshold', value: Number(mFind[1]) },
+          { key: 'areaThreshold', value: Number(mFind[2]) },
+          { key: 'merge', value: mFind[3] === 'True' },
+        ];
+      }
+      return null;
+    }
+
+    case 'optical_flow': {
+      const mResp = /^if\s+_disp\.response\(\)\s*>=\s*(\d+(?:\.\d+)?):$/.exec(e);
+      if (mResp && /^if\s+_disp\.response\(\)\s*>=/.test(c)) {
+        return [{ key: 'minResponse', value: Number(mResp[1]) }];
+      }
+      return null;
+    }
+
+    case 'keypoint_tracker': {
+      const mKp = /find_keypoints\(max_keypoints=(\d+),\s*threshold=(\d+),\s*corner_detector=image\.(CORNER_AGAST|CORNER_FAST)\)/.exec(e);
+      if (mKp && /find_keypoints\(/.test(c)) {
+        return [
+          { key: 'maxKeypoints', value: Number(mKp[1]) },
+          { key: 'threshold', value: Number(mKp[2]) },
+          { key: 'cornerDetector', value: mKp[3] },
+        ];
+      }
+      const mMatch = /match_descriptor\(ref_kpts_\w+,\s*_kpts,\s*threshold=(\d+)\)/.exec(e);
+      if (mMatch && /match_descriptor\(/.test(c)) {
+        return [{ key: 'matchThreshold', value: Number(mMatch[1]) }];
+      }
+      return null;
+    }
+
+    case 'template_matching': {
+      const mTpl = /^tpl_\w+\s*=\s*image\.Image\("([^"]+)"\)$/.exec(e);
+      if (mTpl && /^tpl_\w+\s*=\s*image\.Image\(/.test(c)) {
+        return [{ key: 'templatePath', value: mTpl[1] }];
+      }
+      const mFind = /find_template\(tpl_\w+,\s*(\d+(?:\.\d+)?),\s*step=(\d+),\s*search=image\.(SEARCH_EX|SEARCH_DS)\)/.exec(e);
+      if (mFind && /find_template\(/.test(c)) {
+        return [
+          { key: 'threshold', value: Number(mFind[1]) },
+          { key: 'step', value: Number(mFind[2]) },
+          { key: 'searchMode', value: mFind[3] },
+        ];
+      }
+      return null;
+    }
+
+    case 'motion_diff': {
+      const mMean = /^v_\w+\s*=\s*\(_st\.l_mean\(\)\s*>=\s*(\d+(?:\.\d+)?)\)$/.exec(e);
+      if (mMean && /_st\.l_mean\(\)/.test(c)) {
+        return [{ key: 'triggerThreshold', value: Number(mMean[1]) }];
+      }
+      const mArea = /find_blobs\(_mth_\w+,\s*area_threshold=(\d+)/.exec(e);
+      if (mArea && /find_blobs\(_mth_/.test(c)) {
+        return [{ key: 'minArea', value: Number(mArea[1]) }];
+      }
+      return null;
+    }
+
+    case 'binary_threshold': {
+      const mBin = /\.binary\(_bth_\w+,\s*invert=(True|False),\s*zero=(True|False)\)/.exec(e);
+      if (mBin && /\.binary\(_bth_/.test(c)) {
+        return [
+          { key: 'invert', value: mBin[1] === 'True' },
+          { key: 'zero', value: mBin[2] === 'True' },
+        ];
+      }
+      return null;
+    }
+
+    case 'canny_edges': {
+      const mCan = /find_edges\(image\.EDGE_CANNY,\s*threshold=\((\d+),\s*(\d+)\)\)/.exec(e);
+      if (mCan && /find_edges\(image\.EDGE_CANNY/.test(c)) {
+        return [
+          { key: 'lowThreshold', value: Number(mCan[1]) },
+          { key: 'highThreshold', value: Number(mCan[2]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'spatial_filter': {
+      const mGau = /\.gaussian\((1|2|3),\s*unsharp=(True|False)\)/.exec(e);
+      if (mGau && /\.gaussian\(/.test(c)) {
+        return [
+          { key: 'kernelSize', value: Number(mGau[1]) },
+          { key: 'unsharp', value: mGau[2] === 'True' },
+        ];
+      }
+      const mK = /\.(median|laplacian)\((1|2|3)\)/.exec(e);
+      if (mK && /\.(median|laplacian)\(/.test(c)) {
+        return [{ key: 'kernelSize', value: Number(mK[2]) }];
+      }
+      const mBil = /\.bilateral\((1|2|3),/.exec(e);
+      if (mBil && /\.bilateral\(/.test(c)) {
+        return [{ key: 'kernelSize', value: Number(mBil[1]) }];
+      }
+      return null;
+    }
+
+    case 'color_gamma_corr': {
+      const mGam = /gamma_corr\(gamma=(\d+(?:\.\d+)?),\s*contrast=(\d+(?:\.\d+)?),\s*brightness=(-?\d+(?:\.\d+)?)\)/.exec(e);
+      if (mGam && /gamma_corr\(/.test(c)) {
+        return [
+          { key: 'gamma', value: Number(mGam[1]) },
+          { key: 'contrast', value: Number(mGam[2]) },
+          { key: 'brightness', value: Number(mGam[3]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'rotation_warp': {
+      const mRot = /rotation_corr\(x_rotation=(-?\d+(?:\.\d+)?),\s*y_rotation=(-?\d+(?:\.\d+)?),\s*z_rotation=(-?\d+(?:\.\d+)?),\s*zoom=(\d+(?:\.\d+)?)\)/.exec(e);
+      if (mRot && /rotation_corr\(/.test(c)) {
+        return [
+          { key: 'xRotDeg', value: Number(mRot[1]) },
+          { key: 'yRotDeg', value: Number(mRot[2]) },
+          { key: 'zRotDeg', value: Number(mRot[3]) },
+          { key: 'zoom', value: Number(mRot[4]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'crop_resize': {
+      const mRoi = /^_rx_\w+,\s*_ry_\w+,\s*_rw_\w+,\s*_rh_\w+\s*=\s*\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)$/.exec(e);
+      if (mRoi && /^_rx_\w+,\s*_ry_\w+/.test(c)) {
+        return [{ key: 'roi', value: mRoi.slice(1, 5).join(',') }];
+      }
+      const mScale = /\.scale\(x_size=(\d+),\s*y_size=(\d+),/.exec(e);
+      if (mScale && /\.scale\(x_size=/.test(c)) {
+        return [
+          { key: 'width', value: Number(mScale[1]) },
+          { key: 'height', value: Number(mScale[2]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'find_lines': {
+      const mLin = /find_lines\(threshold=(\d+)\)/.exec(e);
+      if (mLin && /find_lines\(/.test(c)) {
+        return [{ key: 'threshold', value: Number(mLin[1]) }];
+      }
+      const mSeg = /find_line_segments\(merge_distance=(\d+),\s*max_theta_diff=(\d+)\)/.exec(e);
+      if (mSeg && /find_line_segments\(/.test(c)) {
+        return [
+          { key: 'mergeDistance', value: Number(mSeg[1]) },
+          { key: 'maxThetaDiff', value: Number(mSeg[2]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'find_circles': {
+      const mCir = /find_circles\(threshold=(\d+),\s*r_min=(\d+),\s*r_max=(\d+),\s*r_step=(\d+)\)/.exec(e);
+      if (mCir && /find_circles\(/.test(c)) {
+        return [
+          { key: 'threshold', value: Number(mCir[1]) },
+          { key: 'rMin', value: Number(mCir[2]) },
+          { key: 'rMax', value: Number(mCir[3]) },
+          { key: 'rStep', value: Number(mCir[4]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'find_rects': {
+      const mRec = /find_rects\(threshold=(\d+)\)/.exec(e);
+      if (mRec && /find_rects\(/.test(c)) {
+        return [{ key: 'threshold', value: Number(mRec[1]) }];
+      }
+      return null;
+    }
+
+    case 'line_regression': {
+      const mReg = /get_regression\(_rth_\w+,\s*robust=(True|False)\)/.exec(e);
+      if (mReg && /get_regression\(/.test(c)) {
+        return [{ key: 'robust', value: mReg[1] === 'True' }];
+      }
+      return null;
+    }
+
+    case 'apriltag_detector': {
+      const mTag = /find_apriltags\(families=image\.(TAG36H11|TAG25H9|TAG25H7|TAG16H5|TAG36H10|ARTOOLKIT),\s*fx=(\d+(?:\.\d+)?),\s*fy=(\d+(?:\.\d+)?),/.exec(e);
+      if (mTag && /find_apriltags\(/.test(c)) {
+        return [
+          { key: 'family', value: mTag[1] },
+          { key: 'fx', value: Number(mTag[2]) },
+          { key: 'fy', value: Number(mTag[3]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'code_scanner': {
+      const mScan = /\.(find_qrcodes|find_barcodes|find_datamatrices)\(\)/.exec(e);
+      if (mScan && /\.(find_qrcodes|find_barcodes|find_datamatrices)\(\)/.test(c)) {
+        const mapped = mScan[1] === 'find_barcodes' ? 'BARCODE' : mScan[1] === 'find_datamatrices' ? 'DATAMATRIX' : 'QRCODE';
+        return [{ key: 'codeType', value: mapped }];
+      }
+      return null;
+    }
+
+    case 'osd_annotator': {
+      const mDraw = /\.draw_string\((\d+),\s*(\d+),\s*"([^"]*)"/.exec(e);
+      if (mDraw && /\.draw_string\(\d+,\s*\d+,\s*"/.test(c)) {
+        return [
+          { key: 'x', value: Number(mDraw[1]) },
+          { key: 'y', value: Number(mDraw[2]) },
+          { key: 'prefix', value: mDraw[3] },
+        ];
+      }
+      return null;
+    }
+
+    case 'mjpeg_recorder': {
+      const mFile = /^mjpeg_\w+\s*=\s*mjpeg\.Mjpeg\("([^"]+)"\)$/.exec(e);
+      if (mFile && /^mjpeg_\w+\s*=\s*mjpeg\.Mjpeg\(/.test(c)) {
+        return [{ key: 'filepath', value: mFile[1] }];
+      }
+      const mQual = /\.add_frame\([^,]+,\s*quality=(\d+)\)/.exec(e);
+      if (mQual && /\.add_frame\(/.test(c)) {
+        return [{ key: 'quality', value: Number(mQual[1]) }];
+      }
+      const mMax = /mjpeg_frames_\w+\s*<\s*(\d+):$/.exec(e);
+      if (mMax && /mjpeg_frames_\w+\s*</.test(c)) {
+        return [{ key: 'maxFrames', value: Number(mMax[1]) }];
+      }
+      return null;
+    }
+
+    case 'usb_vcp_debug': {
+      const mFmt = /^print\((ujson\.dumps\(.*\)|"VCP:",\s*.*)\)$/.exec(e);
+      if (mFmt && /^print\(/.test(c)) {
+        return [{ key: 'format', value: mFmt[1].startsWith('ujson.dumps') ? 'JSON' : 'TEXT' }];
+      }
+      return null;
+    }
+
+    case 'can_bus': {
+      const mCan = /^can_\w+\s*=\s*pyb\.CAN\((\d+),\s*pyb\.CAN\.NORMAL,\s*baudrate=(\d+)\)$/.exec(e);
+      if (mCan && /^can_\w+\s*=\s*pyb\.CAN\(/.test(c)) {
+        return [
+          { key: 'bus', value: Number(mCan[1]) },
+          { key: 'baudRate', value: Number(mCan[2]) },
+        ];
+      }
+      const mId = /^can_id_\w+\s*=\s*int\("(0x[0-9a-fA-F]+)",\s*0\)$/.exec(e);
+      if (mId && /^can_id_\w+\s*=\s*int\(/.test(c)) {
+        return [{ key: 'canId', value: mId[1] }];
+      }
+      return null;
+    }
+
+    case 'decision_logic': {
+      const mAlert = /^v_\w+\s*=\s*_cond_\w+\s+and\s+(True|False)$/.exec(e);
+      if (mAlert && /_cond_\w+\s+and\s+/.test(c)) {
+        return [{ key: 'alertOnMatch', value: mAlert[1] === 'True' }];
+      }
+      const mArea = /d\.get\("area",\s*(\d+)\)\s*>=\s*(\d+)/.exec(e);
+      if (mArea && /d\.get\("area",/.test(c)) {
+        return [{ key: 'minArea', value: Number(mArea[2]) }];
+      }
+      return null;
+    }
+
+    case 'pid_controller': {
+      const mSp = /^_e_\w+\s*=\s*\((-?\d+(?:\.\d+)?)\)\s*-\s*float\(/.exec(e);
+      if (mSp && /^_e_\w+\s*=/.test(c)) {
+        return [{ key: 'setpoint', value: Number(mSp[1]) }];
+      }
+      const mOut = /max\(-(\d+(?:\.\d+)?),\s*min\((\d+(?:\.\d+)?),\s*\((-?\d+(?:\.\d+)?)\)\s*\*\s*_e_\w+\s*\+\s*\((-?\d+(?:\.\d+)?)\)\s*\*\s*pid_i_\w+\s*\+\s*\((-?\d+(?:\.\d+)?)\)\s*\*\s*_d_\w+\)\)/.exec(e);
+      if (mOut && /pid_i_\w+/.test(c)) {
+        return [
+          { key: 'outLimit', value: Number(mOut[2]) },
+          { key: 'kp', value: Number(mOut[3]) },
+          { key: 'ki', value: Number(mOut[4]) },
+          { key: 'kd', value: Number(mOut[5]) },
+        ];
+      }
+      return null;
+    }
+
+    case 'threshold_comparator': {
+      const mCmp = /^cmp_state_\w+\s*=\s*\(_val_\w+\s*(>=|<=|>|<|==|!=)\s*(-?\d+(?:\.\d+)?)\)$/.exec(e);
+      if (mCmp && /^cmp_state_\w+\s*=\s*\(_val_/.test(c)) {
+        return [
+          { key: 'operator', value: mCmp[1] },
+          { key: 'threshold', value: Number(mCmp[2]) },
         ];
       }
       return null;

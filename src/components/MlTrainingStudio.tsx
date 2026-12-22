@@ -55,12 +55,13 @@ import {
   optimizeAndCompileForStm32H7,
 } from '../ml/tfliteSerializer';
 import { ConnectionMode } from '../types/studio';
+import { RoboflowImportPanel } from './RoboflowImportPanel';
 
 interface MlTrainingStudioProps {
   connectionMode: ConnectionMode;
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
-  onLog: (channel: 'system' | 'serial', text: string, direction?: 'info' | 'rx' | 'tx' | 'error') => void;
+  onLog: (channel: 'system' | 'serial', text: string, direction?: 'info' | 'success' | 'rx' | 'tx' | 'error') => void;
   onDeployTfliteToHardware: (
     artifact: CompiledTfliteArtifact,
     onProgress: (pct: number, stage: string) => void
@@ -529,6 +530,95 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     }));
   };
 
+  const handleApplyRoboflowImport = useCallback(
+    (payload: {
+      mode: 'replace' | 'merge';
+      targetTask: Extract<MlTaskType, 'classification' | 'object_detection'>;
+      classes: ClassLabel[];
+      samples: DatasetSample[];
+      format: string;
+      sourceLabel: string;
+    }) => {
+      const { mode, targetTask, classes: impClasses, samples: impSamples } = payload;
+
+      if (mode === 'replace') {
+        setClassesByTask((prev) => ({
+          ...prev,
+          [targetTask]: impClasses,
+        }));
+        setActiveClassByTask((prev) => ({
+          ...prev,
+          [targetTask]: impClasses[0]?.id ?? prev[targetTask],
+        }));
+        setSamplesByTask((prev) => ({
+          ...prev,
+          [targetTask]: impSamples,
+        }));
+      } else {
+        // Merge by normalized class name to avoid duplicate classes
+        const existingClasses = classesByTask[targetTask];
+        const nextClasses = [...existingClasses];
+        const oldIdToMergedId = new Map<string, string>();
+        for (const ic of impClasses) {
+          const match = nextClasses.find(
+            (ec) => ec.name.trim().toLowerCase() === ic.name.trim().toLowerCase()
+          );
+          if (match) {
+            oldIdToMergedId.set(ic.id, match.id);
+          } else {
+            const added: ClassLabel = {
+              ...ic,
+              color: CLASS_PALETTE[nextClasses.length % CLASS_PALETTE.length],
+            };
+            nextClasses.push(added);
+            oldIdToMergedId.set(ic.id, added.id);
+          }
+        }
+        const remappedSamples = impSamples.map((s) => ({
+          ...s,
+          classId: s.classId ? oldIdToMergedId.get(s.classId) ?? s.classId : undefined,
+          boxes: s.boxes?.map((b) => ({
+            ...b,
+            classId: oldIdToMergedId.get(b.classId) ?? b.classId,
+          })),
+        }));
+        setClassesByTask((prev) => ({
+          ...prev,
+          [targetTask]: nextClasses,
+        }));
+        setActiveClassByTask((prev) => ({
+          ...prev,
+          [targetTask]: nextClasses[0]?.id ?? prev[targetTask],
+        }));
+        setSamplesByTask((prev) => ({
+          ...prev,
+          [targetTask]: [...prev[targetTask], ...remappedSamples],
+        }));
+      }
+
+      if (targetTask !== task) {
+        stopTrainRef.current = true;
+        trainingRunIdRef.current += 1;
+        stopDatasetWebcam();
+        setTask(targetTask);
+        setEpochHistory([]);
+        setEvaluation(null);
+        setCompiledArtifact(null);
+        setLivePrediction(null);
+        setTrainError(null);
+        setOptConfig((prev) => ({
+          ...prev,
+          modelFilename:
+            targetTask === 'classification' ? 'cls_stm32h7.tflite' : 'fomo_stm32h7.tflite',
+        }));
+      }
+      if (targetTask === 'object_detection' && impSamples.length > 0) {
+        setSelectedSampleId(impSamples[0].id);
+      }
+    },
+    [classesByTask, task]
+  );
+
   // Class Management
   const handleAddClass = () => {
     const idx = classes.length + 1;
@@ -939,7 +1029,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       onLog(
         'system',
         `Training complete — ${result.evaluation.primaryMetricName}: ${(result.evaluation.primaryMetricValue * 100).toFixed(1)}% (${result.evaluation.validationSamples} validation samples). Ready for STM32H7 CMSIS-NN optimization.`,
-        'info'
+        'success'
       );
     } catch (err) {
       if (!isMountedRef.current || trainingRunIdRef.current !== runId) return;
@@ -1352,6 +1442,14 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         {/* ================================================================= */}
         {step === 'dataset' && (
           <div className="max-w-[1160px] mx-auto space-y-4">
+            {/* Roboflow ZIP / Folder Importer with Strict Validation & Chunked Progress */}
+            <RoboflowImportPanel
+              currentTask={task}
+              palette={CLASS_PALETTE}
+              onApplyImport={handleApplyRoboflowImport}
+              onLog={onLog}
+            />
+
             {/* Shared Webcam Capture Strip (shown when active) */}
             {webcamActive && (
               <div className="bg-white border border-[#D9B126] rounded-xl p-3 flex flex-wrap items-center gap-4 shadow-xs">

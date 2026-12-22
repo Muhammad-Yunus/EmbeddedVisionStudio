@@ -9,6 +9,7 @@ import {
   Settings,
   Usb,
   Video,
+  VideoOff,
   Square,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -29,6 +30,8 @@ interface VideoStreamPanelProps {
   activeTab: RightSidebarTab;
   onChangeTab: (tab: RightSidebarTab) => void;
   selectedNode: FlowNode | null;
+  nodes?: FlowNode[];
+  selectedEdge?: FlowEdge | null;
   edges: FlowEdge[];
   pins: Stm32PinConfig[];
   pinLiveValues: Record<string, string>;
@@ -38,7 +41,12 @@ interface VideoStreamPanelProps {
   onInspectNodeCode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onSelectNode: (nodeId: string | null) => void;
+  onSelectEdge?: (edgeId: string | null) => void;
+  onDeleteEdge?: (edgeId: string) => void;
+  onUpdateEdge?: (edgeId: string, nextSourcePortId: string, nextTargetPortId: string) => void;
   connectionMode: ConnectionMode;
+  fbEnabled: boolean;
+  onToggleFbEnabled: (enabled: boolean) => void;
   isStreamPaused: boolean;
   onTogglePause: () => void;
   isRecording: boolean;
@@ -110,6 +118,8 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
   activeTab,
   onChangeTab,
   selectedNode,
+  nodes,
+  selectedEdge = null,
   edges,
   pins,
   pinLiveValues,
@@ -119,7 +129,12 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
   onInspectNodeCode,
   onDeleteNode,
   onSelectNode,
+  onSelectEdge,
+  onDeleteEdge,
+  onUpdateEdge,
   connectionMode,
+  fbEnabled,
+  onToggleFbEnabled,
   isStreamPaused,
   onTogglePause,
   isRecording,
@@ -205,8 +220,8 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-            <span>Block Properties</span>
-            {selectedNode && (
+            <span>Properties</span>
+            {(selectedNode || selectedEdge) && (
               <span className="w-1.5 h-1.5 rounded-full bg-[#C99616] shrink-0" />
             )}
           </button>
@@ -268,9 +283,28 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
             </div>
           </div>
 
-          {/* 3 Left + 3 Right Transport Controls matching mockup */}
+          {/* Left Transport Controls (FB Enable + Play/Pause, Record, Snapshot) + Right View Controls */}
           <div className="mt-3 flex items-center justify-between">
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onToggleFbEnabled(!fbEnabled)}
+                aria-label="Enable Live USB Framebuffer Streaming"
+                aria-pressed={fbEnabled}
+                title={
+                  fbEnabled
+                    ? 'USB Framebuffer Streaming: ON — click to disable (USBDBG_FB_ENABLE)'
+                    : 'USB Framebuffer Streaming: OFF — click to enable (USBDBG_FB_ENABLE)'
+                }
+                className={`w-8 h-7 rounded-md border flex items-center justify-center transition-colors ${
+                  fbEnabled
+                    ? 'bg-[#FEF6D0] border-[#C99616] text-[#8A6100] hover:bg-[#FDEEA8]'
+                    : 'bg-[#FAF8F4] border-[#DFDAD0] text-[#9CA3AF] hover:bg-[#F1ECE1] hover:text-[#4B5563]'
+                }`}
+              >
+                {fbEnabled ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
+              </button>
+
               <button
                 type="button"
                 onClick={onTogglePause}
@@ -581,6 +615,8 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
       {activeTab === 'properties' && (
         <BlockPropertiesPanel
           node={selectedNode}
+          nodes={nodes}
+          selectedEdge={selectedEdge}
           edges={edges}
           pins={pins}
           pinLiveValues={pinLiveValues}
@@ -590,6 +626,9 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
           onInspectNodeCode={onInspectNodeCode}
           onDeleteNode={onDeleteNode}
           onSelectNode={onSelectNode}
+          onSelectEdge={onSelectEdge}
+          onDeleteEdge={onDeleteEdge}
+          onUpdateEdge={onUpdateEdge}
         />
       )}
     </aside>

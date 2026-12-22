@@ -18,6 +18,8 @@ import {
   Eye,
   Zap,
   MessageSquarePlus,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import {
   AiActionExecutionRecord,
@@ -31,6 +33,14 @@ interface AiAssistantPanelProps {
   studioContext: StudioLiveContext;
   onExecuteAction: (action: AiStudioAction) => Promise<{ ok: boolean; message: string }>;
   onClose: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoCount?: number;
+  redoCount?: number;
+  lastUndoLabel?: string;
+  lastRedoLabel?: string;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const QUICK_STARTER_PROMPTS = [
@@ -67,7 +77,9 @@ function isNonDestructiveGraphAction(action: AiStudioAction): boolean {
     action.type === 'update_node_params' ||
     action.type === 'remove_nodes' ||
     action.type === 'update_pin_config' ||
-    action.type === 'read_serial_snapshot'
+    action.type === 'read_serial_snapshot' ||
+    action.type === 'undo' ||
+    action.type === 'redo'
   );
 }
 
@@ -264,6 +276,26 @@ function getActionMeta(action: AiStudioAction): {
         buttonLabel: 'Soft Reset',
         details: 'Issue USBDBG_SYS_RESET / Ctrl-D to WeAct STM32H743',
       };
+    case 'undo': {
+      const steps = action.steps ?? 1;
+      return {
+        icon: <Undo2 className="w-3.5 h-3.5 text-[#9A6F00]" />,
+        badge: 'UNDO',
+        badgeStyle: 'bg-[#FEF6D0] text-[#7A5900] border-[#E7C95B]',
+        buttonLabel: steps > 1 ? `Undo ${steps}×` : 'Undo',
+        details: `Revert ${steps} step${steps > 1 ? 's' : ''} of graph/pin/code history`,
+      };
+    }
+    case 'redo': {
+      const steps = action.steps ?? 1;
+      return {
+        icon: <Redo2 className="w-3.5 h-3.5 text-[#0369A1]" />,
+        badge: 'REDO',
+        badgeStyle: 'bg-[#E0F2FE] text-[#075985] border-[#BAE6FD]',
+        buttonLabel: steps > 1 ? `Redo ${steps}×` : 'Redo',
+        details: `Re-apply ${steps} undone step${steps > 1 ? 's' : ''}`,
+      };
+    }
     case 'hardware_peripheral_io': {
       const desc =
         action.operation === 'read_gpio'
@@ -292,6 +324,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   studioContext,
   onExecuteAction,
   onClose,
+  canUndo = false,
+  canRedo = false,
+  undoCount = 0,
+  redoCount = 0,
+  lastUndoLabel,
+  lastRedoLabel,
+  onUndo,
+  onRedo,
 }) => {
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -553,6 +593,31 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         <span className="px-2 py-0.5 rounded bg-white border border-[#E2DAC7] text-[#4B5563] font-mono">
           Serial: {serialLineCount}L
         </span>
+        {(onUndo || onRedo) && (
+          <div className="ml-auto inline-flex items-center rounded border border-[#E2DAC7] bg-white overflow-hidden">
+            <button
+              type="button"
+              disabled={!canUndo || !onUndo}
+              onClick={() => onUndo?.()}
+              title={canUndo ? `Undo (${undoCount}) — ${lastUndoLabel ?? 'Last change'} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+              className="px-1.5 py-0.5 inline-flex items-center gap-1 text-[#37332A] hover:bg-[#FEF6D0] disabled:opacity-35 disabled:hover:bg-transparent transition-colors"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>{undoCount > 0 ? undoCount : ''}</span>
+            </button>
+            <span className="w-px h-3 bg-[#E2DAC7]" />
+            <button
+              type="button"
+              disabled={!canRedo || !onRedo}
+              onClick={() => onRedo?.()}
+              title={canRedo ? `Redo (${redoCount}) — ${lastRedoLabel ?? 'Next change'} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+              className="px-1.5 py-0.5 inline-flex items-center gap-1 text-[#37332A] hover:bg-[#FEF6D0] disabled:opacity-35 disabled:hover:bg-transparent transition-colors"
+            >
+              <Redo2 className="w-3 h-3" />
+              <span>{redoCount > 0 ? redoCount : ''}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Warning Banner if Server API Key is Not Yet Configured */}
@@ -725,6 +790,24 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                               <span className="whitespace-pre-wrap break-words flex-1">
                                 {rec.resultMessage}
                               </span>
+                              {rec.status === 'executed' &&
+                                canUndo &&
+                                onUndo &&
+                                (rec.action.type === 'replace_flow_graph' ||
+                                  rec.action.type === 'add_nodes_and_edges' ||
+                                  rec.action.type === 'update_node_params' ||
+                                  rec.action.type === 'remove_nodes' ||
+                                  rec.action.type === 'update_pin_config') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onUndo()}
+                                    title={`Undo last change (${lastUndoLabel ?? 'Ctrl+Z'})`}
+                                    className="shrink-0 px-1.5 py-0.5 rounded bg-white border border-[#A7F3D0] text-[#065F46] hover:bg-[#FEF6D0] hover:border-[#D9B643] hover:text-[#5C4400] text-[9.5px] font-sans font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Undo2 className="w-3 h-3" />
+                                    <span>Undo</span>
+                                  </button>
+                                )}
                               {rec.status === 'executed' &&
                                 (rec.action.type === 'read_serial_snapshot' ||
                                   rec.action.type === 'hardware_peripheral_io' ||

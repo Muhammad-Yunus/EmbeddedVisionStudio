@@ -18,15 +18,21 @@ import type { PinCategory } from './src/types/studio';
 import {
   activateProject,
   createProject,
+  createProjectVersion,
   deleteProject,
+  deleteProjectVersion,
   duplicateProject,
   getActiveProject,
   getDatabaseStats,
   getProjectById,
   getProjectsDb,
   isValidProjectId,
+  isValidVersionId,
   listProjects,
+  listProjectVersions,
+  restoreProjectVersion,
   updateProject,
+  VersionDataCorruptError,
 } from './server/projectsDb';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -105,10 +111,16 @@ const AI_ACTION_SCHEMA: Schema = {
         'run_script',
         'stop_script',
         'reset_board',
+        'undo',
+        'redo',
         'hardware_peripheral_io',
       ],
     },
     title: { type: Type.STRING, description: 'Short human-readable action title shown on the action card' },
+    steps: {
+      type: Type.INTEGER,
+      description: 'Optional number of history steps (1-10) when type is undo or redo',
+    },
     flowGraph: {
       type: Type.OBJECT,
       description: 'Required when type is replace_flow_graph or add_nodes_and_edges',
@@ -414,6 +426,18 @@ function sanitizeAiActions(rawActions: unknown): AiStudioAction[] {
       case 'reset_board':
         actions.push({ type: 'reset_board', title });
         break;
+      case 'undo': {
+        const rawSteps = Number(a.steps);
+        const steps = Number.isFinite(rawSteps) ? Math.max(1, Math.min(10, Math.round(rawSteps))) : 1;
+        actions.push({ type: 'undo', title, steps });
+        break;
+      }
+      case 'redo': {
+        const rawSteps = Number(a.steps);
+        const steps = Number.isFinite(rawSteps) ? Math.max(1, Math.min(10, Math.round(rawSteps))) : 1;
+        actions.push({ type: 'redo', title, steps });
+        break;
+      }
       case 'hardware_peripheral_io': {
         const io = (a.peripheralIo && typeof a.peripheralIo === 'object'
           ? a.peripheralIo
@@ -467,6 +491,7 @@ LIVE STUDIO & HARDWARE STATE (REAL-TIME SNAPSHOT):
 - Connected Hardware Info: port="${ctx.deviceInfo?.portLabel ?? 'Disconnected'}", arch="${ctx.deviceInfo?.architecture ?? 'STM32H743'}", firmware="${ctx.deviceInfo?.firmwareVersion ?? 'unknown'}", sensor="${ctx.deviceInfo?.sensorName ?? 'unknown'}", scriptRunning=${Boolean(ctx.deviceInfo?.scriptRunning)}
 - Live Framebuffer Stream: ${ctx.frameStats?.width ?? 0}x${ctx.frameStats?.height ?? 0} ${ctx.frameStats?.pixelFormat ?? 'RGB565'} @ ${ctx.frameStats?.fps ?? 0} FPS (${ctx.frameStats?.frameCount ?? 0} frames)
 - Latest REPL / Serial Line: ${ctx.latestReplLine ?? ''}
+- Undo/Redo History: canUndo=${Boolean(ctx.undoStack?.canUndo)} (${ctx.undoStack?.undoCount ?? 0} steps${ctx.undoStack?.lastUndoLabel ? `, latest="${ctx.undoStack.lastUndoLabel}"` : ''}), canRedo=${Boolean(ctx.undoStack?.canRedo)} (${ctx.undoStack?.redoCount ?? 0} steps${ctx.undoStack?.lastRedoLabel ? `, next="${ctx.undoStack.lastRedoLabel}"` : ''})
 - Current Flow Graph (${safeNodes.length} nodes, ${safeEdges.length} edges, valid=${Boolean(ctx.isGraphValid)}):
   Nodes: ${JSON.stringify(safeNodes)}
   Edges: ${JSON.stringify(safeEdges)}
@@ -502,13 +527,14 @@ ${BLOCK_CATALOG_PROMPT}
 ${liveSnapshot}
 
 ACTION EXECUTION RULES (CRITICAL — ALWAYS POPULATE \`actions\` ARRAY WITH MATCHING PAYLOAD OBJECT):
-1. When the user asks to design, build, or create an OpenMV vision pipeline (e.g., object tracking, counting line, polygon intrusion zone, face detection/recognition, pose estimation, image classification, AprilTag 3D pose, line follower PID, QR scanner), you MUST emit an action with \`type: "replace_flow_graph"\` and populate \`flowGraph: { summary, nodes: [...], edges: [...] }\` using ONLY exact \`nodeType\` values and exact port IDs from the 56-block catalog above. Wire every required \`image\` input cleanly from an upstream source/processor so the DAG compiles with zero errors and zero warnings.
+1. When the user asks to design, build, or create an OpenMV vision pipeline (e.g., object tracking, counting line, polygon intrusion zone, face detection/recognition, pose estimation, image classification, AprilTag 3D pose, line follower PID, QR scanner), you MUST emit an action with \`type: "replace_flow_graph"\` and populate \`flowGraph: { summary, nodes: [...], edges: [...] }\` using ONLY exact \`nodeType\` values and exact port IDs from the 56-block catalog above. Strictly follow port data-type compatibility (\`image\` NEVER connects to \`any\`; use \`osd_annotator.detections\` for bbox/corner/center/label overlays, NOT \`osd_annotator.label\`; use \`lcd_display.drawShape\` for custom primitive shapes; \`canny_edges\` output port ID is \`image\`). Wire every required \`image\` input cleanly from an upstream source/processor so the DAG compiles with zero errors and zero warnings.
 2. When the user asks to modify or extend the current graph, emit \`add_nodes_and_edges\` (with \`flowGraph\`), \`update_node_params\` (with \`nodeParams: { nodeId, params }\`), or \`remove_nodes\` (with \`removeNodeIds\`) referencing the exact current node IDs from the Live Studio State.
 3. When the user asks to change a pin assignment or resolve a pin conflict, emit \`update_pin_config\` with \`pinConfig: { pinId, activeFunction, category }\`.
 4. When the user asks to flash / deploy \`main.py\`, run, stop, or soft-reset the STM32H743 board, emit \`flash_deploy_main_py\` (with \`flashConfig: { rebootAfterDeploy }\`), \`run_script\`, \`stop_script\`, or \`reset_board\`. Even if \`connectionMode === 'disconnected'\`, still emit the action card so the user can execute it once connected, and clearly remind them to click Connect -> OpenMV USB VCP or MicroPython REPL first.
 5. When the user asks to send a serial command / MicroPython REPL expression (e.g. \`import gc; print(gc.mem_free())\`, \`import sensor; print(sensor.get_id())\`, \`import os; print(os.listdir('/sd'))\`), emit \`send_serial\` with \`serialCmd: { command, lineEnding: "CRLF" }\`.
 6. When the user asks to read serial logs or inspect live GPIO/ADC/PWM/I2C/MicroSD peripherals, emit \`read_serial_snapshot\` (with \`serialCmd: { maxLines: 30 }\`) or \`hardware_peripheral_io\` (with \`peripheralIo: { operation, pin?, value?, timer?, channel?, freqHz?, dutyPct?, bus?, path? }\`), and ALSO analyze any recent serial log lines already present in the live snapshot.
-7. Never invent block types outside the 56 catalog types. Never create cycles in edges.
+7. When the user asks to undo/revert/batalkan previous graph/pin/code changes or redo/ulangi undone changes, emit \`undo\` or \`redo\` with optional \`steps\` (1-10, default 1). Check \`Undo/Redo History\` in the live snapshot before claiming whether steps are available.
+8. Never invent block types outside the 56 catalog types. Never create cycles in edges.
 `.trim();
 }
 
@@ -546,6 +572,79 @@ async function startServer() {
   getProjectsDb();
 
   const app = express();
+  const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+    Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+  const getRequestId = (req: Request): string => {
+    const existing = (req as Request & { requestId?: string }).requestId;
+    return existing || 'req_unknown';
+  };
+
+  const apiLog = (
+    level: 'info' | 'warn' | 'error',
+    event: string,
+    details: Record<string, unknown>
+  ): void => {
+    const line = `[API:${event}] ${JSON.stringify({
+      ts: new Date().toISOString(),
+      ...details,
+    })}`;
+    if (level === 'error') console.error(line);
+    else if (level === 'warn') console.warn(line);
+    else console.info(line);
+  };
+
+  const sendApiError = (
+    req: Request,
+    res: Response,
+    status: number,
+    message: string,
+    err?: unknown,
+    context?: Record<string, unknown>
+  ): void => {
+    const requestId = getRequestId(req);
+    const errMessage = err instanceof Error ? err.message : err ? String(err) : undefined;
+    const errStack =
+      status >= 500 && err instanceof Error && err.stack
+        ? err.stack.split('\n').slice(0, 5).join(' | ')
+        : undefined;
+    apiLog(status >= 500 ? 'error' : 'warn', 'error_response', {
+      requestId,
+      method: req.method,
+      path: req.originalUrl,
+      status,
+      error: message,
+      cause: errMessage,
+      stack: errStack,
+      ...(context ?? {}),
+    });
+    res.status(status).json({ error: message, requestId });
+  };
+
+  // Correlate every /api/* request with a trace ID & log completion latency
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const incoming = req.header('x-request-id');
+    const requestId =
+      incoming && /^[a-zA-Z0-9_-]{4,64}$/.test(incoming)
+        ? incoming
+        : `req_${crypto.randomBytes(5).toString('hex')}`;
+    (req as Request & { requestId?: string }).requestId = requestId;
+    res.setHeader('x-request-id', requestId);
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      if (req.path === '/health' && res.statusCode < 400) return;
+      const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+      apiLog(level, 'request', {
+        requestId,
+        method: req.method,
+        path: req.originalUrl,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      });
+    });
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (!err) {
@@ -555,35 +654,39 @@ async function startServer() {
     const errObj = err as { type?: string; status?: number; message?: string };
     if (req.path.startsWith('/api')) {
       if (errObj.type === 'entity.too.large' || errObj.status === 413) {
-        res.status(413).json({ error: 'Request payload too large (limit 2MB).' });
+        sendApiError(req, res, 413, 'Request payload too large (limit 2MB).', err);
         return;
       }
       if (errObj.type === 'entity.parse.failed' || errObj.status === 400 || err instanceof SyntaxError) {
-        res.status(400).json({ error: 'Malformed JSON request body.' });
+        sendApiError(req, res, 400, 'Malformed JSON request body.', err);
         return;
       }
-      res.status(errObj.status && errObj.status >= 400 ? errObj.status : 500).json({
-        error: errObj.message || 'Internal API error.',
-      });
+      const status = errObj.status && errObj.status >= 400 ? errObj.status : 500;
+      sendApiError(req, res, status, errObj.message || 'Internal API error.', err);
       return;
     }
     next(err);
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    const dbStats = getDatabaseStats();
-    res.json({
-      ok: true,
-      database: dbStats.engine,
-      projectCount: dbStats.projectCount,
-    });
+  app.get('/api/health', (req: Request, res: Response) => {
+    try {
+      const dbStats = getDatabaseStats();
+      res.json({
+        ok: true,
+        database: dbStats.engine,
+        projectCount: dbStats.projectCount,
+        versionCount: dbStats.versionCount,
+      });
+    } catch (err) {
+      sendApiError(req, res, 500, 'Database health check failed.', err);
+    }
   });
 
   // ============================================================================
   // Server-Side SQLite Project Persistence API (/api/projects)
   // ============================================================================
 
-  app.get('/api/projects', (_req: Request, res: Response) => {
+  app.get('/api/projects', (req: Request, res: Response) => {
     try {
       const projects = listProjects();
       const active = projects.find((p) => p.isActive) ?? projects[0] ?? null;
@@ -593,60 +696,64 @@ async function startServer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to list projects: ${msg}` });
+      sendApiError(req, res, 500, `Failed to list projects: ${msg}`, err);
     }
   });
 
-  app.get('/api/projects/active', (_req: Request, res: Response) => {
+  app.get('/api/projects/active', (req: Request, res: Response) => {
     try {
       const project = getActiveProject();
       res.json({ project });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to load active project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to load active project: ${msg}`, err);
     }
   });
 
   app.get('/api/projects/:id', (req: Request, res: Response) => {
+    const { id } = req.params;
     try {
-      const { id } = req.params;
       if (!isValidProjectId(id)) {
-        res.status(400).json({ error: 'Invalid project ID format.' });
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
         return;
       }
       const project = getProjectById(id);
       if (!project) {
-        res.status(404).json({ error: 'Project not found.' });
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
         return;
       }
       res.json({ project });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to fetch project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to fetch project: ${msg}`, err, { projectId: id });
     }
   });
 
   app.post('/api/projects', (req: Request, res: Response) => {
     try {
-      const body = req.body as Record<string, unknown> | null;
-      if (!body || typeof body !== 'object') {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+      if (!isPlainObject(req.body)) {
+        sendApiError(req, res, 400, 'Invalid JSON request body.');
         return;
       }
+      const body = req.body;
       if (typeof body.name !== 'string' || body.name.trim().length === 0) {
-        res.status(400).json({ error: 'Project name is required.' });
+        sendApiError(req, res, 400, 'Project name is required.');
         return;
       }
       if (body.nodes !== undefined && !Array.isArray(body.nodes)) {
-        res.status(400).json({ error: 'Field nodes must be an array.' });
+        sendApiError(req, res, 400, 'Field nodes must be an array.');
         return;
       }
       if (body.edges !== undefined && !Array.isArray(body.edges)) {
-        res.status(400).json({ error: 'Field edges must be an array.' });
+        sendApiError(req, res, 400, 'Field edges must be an array.');
         return;
       }
       if (body.pins !== undefined && !Array.isArray(body.pins)) {
-        res.status(400).json({ error: 'Field pins must be an array.' });
+        sendApiError(req, res, 400, 'Field pins must be an array.');
+        return;
+      }
+      if (body.softwareModules !== undefined && !Array.isArray(body.softwareModules)) {
+        sendApiError(req, res, 400, 'Field softwareModules must be an array.');
         return;
       }
 
@@ -665,32 +772,36 @@ async function startServer() {
       res.status(201).json({ project });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to create project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to create project: ${msg}`, err);
     }
   });
 
   app.put('/api/projects/:id', (req: Request, res: Response) => {
+    const { id } = req.params;
     try {
-      const { id } = req.params;
       if (!isValidProjectId(id)) {
-        res.status(400).json({ error: 'Invalid project ID format.' });
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
         return;
       }
-      const body = req.body as Record<string, unknown> | null;
-      if (!body || typeof body !== 'object') {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+      if (!isPlainObject(req.body)) {
+        sendApiError(req, res, 400, 'Invalid JSON request body.', undefined, { projectId: id });
         return;
       }
+      const body = req.body;
       if (body.nodes !== undefined && !Array.isArray(body.nodes)) {
-        res.status(400).json({ error: 'Field nodes must be an array.' });
+        sendApiError(req, res, 400, 'Field nodes must be an array.', undefined, { projectId: id });
         return;
       }
       if (body.edges !== undefined && !Array.isArray(body.edges)) {
-        res.status(400).json({ error: 'Field edges must be an array.' });
+        sendApiError(req, res, 400, 'Field edges must be an array.', undefined, { projectId: id });
         return;
       }
       if (body.pins !== undefined && !Array.isArray(body.pins)) {
-        res.status(400).json({ error: 'Field pins must be an array.' });
+        sendApiError(req, res, 400, 'Field pins must be an array.', undefined, { projectId: id });
+        return;
+      }
+      if (body.softwareModules !== undefined && !Array.isArray(body.softwareModules)) {
+        sendApiError(req, res, 400, 'Field softwareModules must be an array.', undefined, { projectId: id });
         return;
       }
 
@@ -708,72 +819,220 @@ async function startServer() {
       });
 
       if (!updated) {
-        res.status(404).json({ error: 'Project not found.' });
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
         return;
       }
       res.json({ project: updated });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to update project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to update project: ${msg}`, err, { projectId: id });
     }
   });
 
   app.post('/api/projects/:id/activate', (req: Request, res: Response) => {
+    const { id } = req.params;
     try {
-      const { id } = req.params;
       if (!isValidProjectId(id)) {
-        res.status(400).json({ error: 'Invalid project ID format.' });
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
         return;
       }
       const project = activateProject(id);
       if (!project) {
-        res.status(404).json({ error: 'Project not found.' });
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
         return;
       }
       res.json({ project });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to activate project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to activate project: ${msg}`, err, { projectId: id });
     }
   });
 
   app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
+    const { id } = req.params;
     try {
-      const { id } = req.params;
       if (!isValidProjectId(id)) {
-        res.status(400).json({ error: 'Invalid project ID format.' });
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
         return;
       }
-      const body = (req.body ?? {}) as { name?: unknown };
+      if (req.body !== undefined && !isPlainObject(req.body)) {
+        sendApiError(req, res, 400, 'Invalid JSON request body.', undefined, { projectId: id });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
       const customName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
       const project = duplicateProject(id, customName);
       if (!project) {
-        res.status(404).json({ error: 'Project not found.' });
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
         return;
       }
       res.status(201).json({ project });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to duplicate project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to duplicate project: ${msg}`, err, { projectId: id });
     }
   });
 
   app.delete('/api/projects/:id', (req: Request, res: Response) => {
+    const { id } = req.params;
     try {
-      const { id } = req.params;
       if (!isValidProjectId(id)) {
-        res.status(400).json({ error: 'Invalid project ID format.' });
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
         return;
       }
       const result = deleteProject(id);
       if (!result.deleted) {
-        res.status(404).json({ error: 'Project not found.' });
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
         return;
       }
       res.json({ ok: true, nextActiveProject: result.nextActiveProject });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Failed to delete project: ${msg}` });
+      sendApiError(req, res, 500, `Failed to delete project: ${msg}`, err, { projectId: id });
+    }
+  });
+
+  app.get('/api/projects/:id/versions', (req: Request, res: Response) => {
+    const { id } = req.params;
+    try {
+      if (!isValidProjectId(id)) {
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
+        return;
+      }
+      if (!getProjectById(id)) {
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
+        return;
+      }
+      res.json({ versions: listProjectVersions(id) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendApiError(req, res, 500, `Failed to list project versions: ${msg}`, err, { projectId: id });
+    }
+  });
+
+  app.post('/api/projects/:id/versions', (req: Request, res: Response) => {
+    const { id } = req.params;
+    try {
+      if (!isValidProjectId(id)) {
+        sendApiError(req, res, 400, 'Invalid project ID format.', undefined, { projectId: id });
+        return;
+      }
+      if (req.body !== undefined && !isPlainObject(req.body)) {
+        sendApiError(req, res, 400, 'Invalid JSON request body.', undefined, { projectId: id });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.label !== undefined && typeof body.label !== 'string') {
+        sendApiError(req, res, 400, 'Field label must be a string.', undefined, { projectId: id });
+        return;
+      }
+      if (body.note !== undefined && typeof body.note !== 'string') {
+        sendApiError(req, res, 400, 'Field note must be a string.', undefined, { projectId: id });
+        return;
+      }
+      if (body.presetId !== undefined && body.presetId !== null && typeof body.presetId !== 'string') {
+        sendApiError(req, res, 400, 'Field presetId must be a string or null.', undefined, { projectId: id });
+        return;
+      }
+      if (body.nodes !== undefined && !Array.isArray(body.nodes)) {
+        sendApiError(req, res, 400, 'Field nodes must be an array.', undefined, { projectId: id });
+        return;
+      }
+      if (body.edges !== undefined && !Array.isArray(body.edges)) {
+        sendApiError(req, res, 400, 'Field edges must be an array.', undefined, { projectId: id });
+        return;
+      }
+      if (body.pins !== undefined && !Array.isArray(body.pins)) {
+        sendApiError(req, res, 400, 'Field pins must be an array.', undefined, { projectId: id });
+        return;
+      }
+      if (body.softwareModules !== undefined && !Array.isArray(body.softwareModules)) {
+        sendApiError(req, res, 400, 'Field softwareModules must be an array.', undefined, { projectId: id });
+        return;
+      }
+      if (body.customCode !== undefined && body.customCode !== null && typeof body.customCode !== 'string') {
+        sendApiError(req, res, 400, 'Field customCode must be a string or null.', undefined, { projectId: id });
+        return;
+      }
+
+      const version = createProjectVersion(id, {
+        label: body.label as string | undefined,
+        note: body.note as string | undefined,
+        presetId: body.presetId as string | null | undefined,
+        nodes: body.nodes as never,
+        edges: body.edges as never,
+        pins: body.pins as never,
+        softwareModules: body.softwareModules as never,
+        customCode: body.customCode as string | null | undefined,
+      });
+      if (!version) {
+        sendApiError(req, res, 404, 'Project not found.', undefined, { projectId: id });
+        return;
+      }
+      res.status(201).json({ version });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendApiError(req, res, 500, `Failed to save project version: ${msg}`, err, { projectId: id });
+    }
+  });
+
+  app.post('/api/projects/:id/versions/:versionId/restore', (req: Request, res: Response) => {
+    const { id, versionId } = req.params;
+    try {
+      if (!isValidProjectId(id) || !isValidVersionId(versionId)) {
+        sendApiError(req, res, 400, 'Invalid project or version ID format.', undefined, {
+          projectId: id,
+          versionId,
+        });
+        return;
+      }
+      const restored = restoreProjectVersion(id, versionId);
+      if (!restored) {
+        sendApiError(req, res, 404, 'Project version not found.', undefined, {
+          projectId: id,
+          versionId,
+        });
+        return;
+      }
+      res.json(restored);
+    } catch (err) {
+      if (err instanceof VersionDataCorruptError) {
+        sendApiError(req, res, 422, err.message, err, { projectId: id, versionId });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      sendApiError(req, res, 500, `Failed to restore project version: ${msg}`, err, {
+        projectId: id,
+        versionId,
+      });
+    }
+  });
+
+  app.delete('/api/projects/:id/versions/:versionId', (req: Request, res: Response) => {
+    const { id, versionId } = req.params;
+    try {
+      if (!isValidProjectId(id) || !isValidVersionId(versionId)) {
+        sendApiError(req, res, 400, 'Invalid project or version ID format.', undefined, {
+          projectId: id,
+          versionId,
+        });
+        return;
+      }
+      const deleted = deleteProjectVersion(id, versionId);
+      if (!deleted) {
+        sendApiError(req, res, 404, 'Project version not found.', undefined, {
+          projectId: id,
+          versionId,
+        });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendApiError(req, res, 500, `Failed to delete project version: ${msg}`, err, {
+        projectId: id,
+        versionId,
+      });
     }
   });
 
@@ -1200,17 +1459,21 @@ async function startServer() {
         msg.includes('403') ||
         msg.includes('401');
       const status = isAuthErr ? 403 : msg.includes('429') ? 429 : 502;
-      res.status(status).json({
-        error: isAuthErr
+      sendApiError(
+        req,
+        res,
+        status,
+        isAuthErr
           ? `Autentikasi Gemini API gagal (${msg}). Periksa GEMINI_API_KEY di Settings > Secrets.`
           : `Permintaan AI Assistant gagal: ${msg}`,
-      });
+        err
+      );
     }
   });
 
   // Ensure any unknown /api/* route always returns JSON 404 instead of SPA HTML
-  app.use('/api', (_req: Request, res: Response) => {
-    res.status(404).json({ error: 'API route not found.' });
+  app.use('/api', (req: Request, res: Response) => {
+    sendApiError(req, res, 404, 'API route not found.');
   });
 
   if (process.env.NODE_ENV !== 'production') {

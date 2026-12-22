@@ -27,6 +27,9 @@ import {
   Pentagon,
   QrCode,
   Gauge,
+  Search,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import {
   ConnectionMode,
@@ -37,6 +40,14 @@ import {
 } from '../types/studio';
 import { NODE_LIBRARY_CATALOG, NodeTemplate } from '../data/nodeCatalog';
 import { resolveLcdHexColor } from '../hardware/st7735TwinRenderer';
+import {
+  PORT_TYPE_META,
+  PORT_TYPE_ORDER,
+  PortDataType,
+  getPortTooltip,
+  getSuggestedNextNodes,
+  isPortTypeCompatible,
+} from '../data/portCompatibility';
 
 interface FlowCanvasProps {
   nodes: FlowNode[];
@@ -53,9 +64,20 @@ interface FlowCanvasProps {
   onAddEdge: (sourceNodeId: string, sourcePortId: string, targetNodeId: string, targetPortId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
   onDropNewNode: (template: NodeTemplate, x: number, y: number) => void;
+  onAddNodeAndConnect?: (
+    template: NodeTemplate,
+    x: number,
+    y: number,
+    sourceNodeId: string,
+    sourcePortId: string,
+    targetPortId: string
+  ) => void;
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string | null) => void;
   onOpenNodeProperties: (nodeId: string) => void;
+  selectedEdgeId?: string | null;
+  onSelectEdge?: (edgeId: string | null) => void;
+  onOpenEdgeProperties?: (edgeId: string) => void;
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
   connectionMode: ConnectionMode;
@@ -155,6 +177,7 @@ function renderHeaderIcon(type: string) {
 interface NodeLivePreviewProps {
   node: FlowNode;
   hasUpstreamImage: boolean;
+  hasDetectionsInput?: boolean;
   liveFrameCanvas: HTMLCanvasElement | null;
   frameVersion: number;
   stage?: 'raw' | 'preprocess' | 'detect' | 'display' | 'storage';
@@ -171,6 +194,7 @@ const IMAGE_SOURCE_TYPES = new Set([
 const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
   node,
   hasUpstreamImage,
+  hasDetectionsInput = false,
   liveFrameCanvas,
   frameVersion,
   stage = 'raw',
@@ -239,11 +263,50 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
         ctx.restore();
       }
 
+      const drawShape = typeof node.params.drawShape === 'string' ? node.params.drawShape : 'none';
+      const scaleX = innerW / Math.max(1, Number(node.params.width ?? 160));
+      const scaleY = innerH / Math.max(1, Number(node.params.height ?? 80));
+
+      if (drawShape !== 'none') {
+        const sx = Number(node.params.shapeX ?? 8);
+        const sy = Number(node.params.shapeY ?? 8);
+        const sw = Number(node.params.shapeW ?? 40);
+        const sh = Number(node.params.shapeH ?? 24);
+        const shapeCss = resolveLcdHexColor(node.params.shapeColor, '#00FFFF');
+        ctx.save();
+        ctx.strokeStyle = shapeCss;
+        ctx.fillStyle = shapeCss;
+        ctx.lineWidth = 1.25;
+        if (drawShape === 'rect') {
+          ctx.strokeRect(padX + sx * scaleX, padY + sy * scaleY, sw * scaleX, sh * scaleY);
+        } else if (drawShape === 'filled_rect') {
+          ctx.fillRect(padX + sx * scaleX, padY + sy * scaleY, sw * scaleX, sh * scaleY);
+        } else if (drawShape === 'circle') {
+          ctx.beginPath();
+          ctx.arc(padX + sx * scaleX, padY + sy * scaleY, Math.max(1, sw * ((scaleX + scaleY) / 2)), 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (drawShape === 'line') {
+          ctx.beginPath();
+          ctx.moveTo(padX + sx * scaleX, padY + sy * scaleY);
+          ctx.lineTo(padX + sw * scaleX, padY + sh * scaleY);
+          ctx.stroke();
+        } else if (drawShape === 'cross') {
+          const cx = padX + sx * scaleX;
+          const cy = padY + sy * scaleY;
+          const r = Math.max(2, sw * scaleX);
+          ctx.beginPath();
+          ctx.moveTo(cx - r, cy);
+          ctx.lineTo(cx + r, cy);
+          ctx.moveTo(cx, cy - r);
+          ctx.lineTo(cx, cy + r);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       if (customText) {
         const textX = Number(node.params.textX ?? 4);
         const textY = Number(node.params.textY ?? 4);
-        const scaleX = innerW / Math.max(1, Number(node.params.width ?? 160));
-        const scaleY = innerH / Math.max(1, Number(node.params.height ?? 80));
         ctx.fillStyle = textCss;
         ctx.font = '600 9px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
@@ -254,13 +317,13 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
           .forEach((line, idx) => {
             ctx.fillText(line, padX + textX * scaleX, padY + (textY + idx * 12) * scaleY);
           });
-      } else if (!hasUpstreamImage) {
+      } else if (drawShape === 'none' && !hasUpstreamImage) {
         ctx.fillStyle = '#94A3B8';
         ctx.font = '500 8px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('ST7735 IDLE', w / 2, h / 2);
-      } else if (!hasLiveVideo) {
+      } else if (drawShape === 'none' && !hasLiveVideo) {
         ctx.fillStyle = '#94A3B8';
         ctx.font = '500 8px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
@@ -322,6 +385,42 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
 
     if (node.type === 'osd_annotator') {
       const prefix = String(node.params.prefix ?? 'VAL:');
+      const boxCss = resolveLcdHexColor(node.params.boxColor, '#00FF00');
+      const drawMode = String(node.params.drawMode ?? 'box');
+      if (hasDetectionsInput) {
+        const bx = 42;
+        const by = 22;
+        const bw = 62;
+        const bh = 38;
+        ctx.save();
+        ctx.strokeStyle = boxCss;
+        ctx.fillStyle = boxCss;
+        ctx.lineWidth = 1.25;
+        if (drawMode === 'box') {
+          ctx.strokeRect(bx, by, bw, bh);
+        } else if (drawMode === 'corners') {
+          const cl = 10;
+          ctx.beginPath();
+          ctx.moveTo(bx, by + cl); ctx.lineTo(bx, by); ctx.lineTo(bx + cl, by);
+          ctx.moveTo(bx + bw - cl, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + cl);
+          ctx.moveTo(bx, by + bh - cl); ctx.lineTo(bx, by + bh); ctx.lineTo(bx + cl, by + bh);
+          ctx.moveTo(bx + bw - cl, by + bh); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw, by + bh - cl);
+          ctx.stroke();
+        } else if (drawMode === 'center') {
+          const cx = bx + bw / 2;
+          const cy = by + bh / 2;
+          ctx.beginPath();
+          ctx.moveTo(cx - 5, cy); ctx.lineTo(cx + 5, cy);
+          ctx.moveTo(cx, cy - 5); ctx.lineTo(cx, cy + 5);
+          ctx.stroke();
+        }
+        if (node.params.showLabels !== false) {
+          ctx.font = '600 7.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText('BOX 92%', bx, by - 3);
+        }
+        ctx.restore();
+      }
       ctx.fillStyle = '#FFE033';
       ctx.font = '600 8.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
@@ -337,7 +436,7 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
         ctx.stroke();
       }
     }
-  }, [node, hasUpstreamImage, liveFrameCanvas, frameVersion, stage, connectionMode]);
+  }, [node, hasUpstreamImage, hasDetectionsInput, liveFrameCanvas, frameVersion, stage, connectionMode]);
 
   return (
     <div
@@ -365,9 +464,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   onAddEdge,
   onDeleteEdge,
   onDropNewNode,
+  onAddNodeAndConnect,
   selectedNodeId,
   onSelectNode,
   onOpenNodeProperties,
+  selectedEdgeId: controlledSelectedEdgeId,
+  onSelectEdge: controlledOnSelectEdge,
+  onOpenEdgeProperties,
   liveFrameCanvas,
   frameVersion,
   connectionMode,
@@ -377,7 +480,55 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const userInteractedRef = useRef(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 24 });
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  zoomRef.current = zoom;
+  panRef.current = pan;
+  const [internalSelectedEdgeId, setInternalSelectedEdgeId] = useState<string | null>(null);
+  const selectedEdgeId =
+    controlledSelectedEdgeId !== undefined ? controlledSelectedEdgeId : internalSelectedEdgeId;
+  const setSelectedEdgeId = useCallback(
+    (edgeId: string | null) => {
+      if (controlledOnSelectEdge) {
+        controlledOnSelectEdge(edgeId);
+      } else {
+        setInternalSelectedEdgeId(edgeId);
+      }
+    },
+    [controlledOnSelectEdge]
+  );
+  const [wireToast, setWireToast] = useState<string | null>(null);
+  const wireToastTimerRef = useRef<number | null>(null);
+  const [quickConnect, setQuickConnect] = useState<{
+    sourceNodeId: string;
+    sourcePortId: string;
+    sourceType: PortDataType;
+    worldX: number;
+    worldY: number;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const [quickSearch, setQuickSearch] = useState('');
+  const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showWireError = useCallback((msg: string) => {
+    setWireToast(msg);
+    if (wireToastTimerRef.current) window.clearTimeout(wireToastTimerRef.current);
+    wireToastTimerRef.current = window.setTimeout(() => setWireToast(null), 3200);
+  }, []);
+
+  useEffect(() => {
+    if (quickConnect) {
+      const t = window.setTimeout(() => quickSearchInputRef.current?.focus(), 20);
+      return () => window.clearTimeout(t);
+    }
+  }, [quickConnect]);
+
+  useEffect(() => {
+    return () => {
+      if (wireToastTimerRef.current) window.clearTimeout(wireToastTimerRef.current);
+    };
+  }, []);
 
   const dragRef = useRef<{
     type: 'node' | 'pan' | 'wire';
@@ -387,6 +538,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     origX: number;
     origY: number;
     sourcePortId?: string;
+    sourceType?: PortDataType;
     pointerId?: number;
     hasMoved?: boolean;
   } | null>(null);
@@ -395,6 +547,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const [wireDraft, setWireDraft] = useState<{
     sourceNodeId: string;
     sourcePortId: string;
+    sourceType: PortDataType;
     x1: number;
     y1: number;
     x2: number;
@@ -541,7 +694,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     if (selectedEdgeId && !edges.some((e) => e.id === selectedEdgeId)) {
       setSelectedEdgeId(null);
     }
-  }, [edges, selectedEdgeId]);
+  }, [edges, selectedEdgeId, setSelectedEdgeId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -558,6 +711,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         setSelectedEdgeId(null);
         onSelectNode(null);
         setWireDraft(null);
+        setQuickConnect(null);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -574,7 +728,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedEdgeId, selectedNodeId, onDeleteEdge, onDeleteNode, onSelectNode]);
+  }, [selectedEdgeId, selectedNodeId, onDeleteEdge, onDeleteNode, onSelectNode, setSelectedEdgeId]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -595,6 +749,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     containerRef.current?.focus({ preventScroll: true });
     onSelectNode(null);
     setSelectedEdgeId(null);
+    setQuickConnect(null);
     dragRef.current = {
       type: 'pan',
       startX: e.clientX,
@@ -647,7 +802,37 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         const targetNodeId = targetPort.dataset.nodeId;
         const targetPortId = targetPort.dataset.portId;
         if (targetNodeId && targetPortId && targetNodeId !== wireDraft.sourceNodeId) {
-          onAddEdge(wireDraft.sourceNodeId, wireDraft.sourcePortId, targetNodeId, targetPortId);
+          const tgtNode = nodes.find((n) => n.id === targetNodeId);
+          const tgtPort = tgtNode?.inputs.find((p) => p.id === targetPortId);
+          if (tgtPort && isPortTypeCompatible(wireDraft.sourceType, tgtPort.dataType)) {
+            onAddEdge(wireDraft.sourceNodeId, wireDraft.sourcePortId, targetNodeId, targetPortId);
+          } else if (tgtPort) {
+            const srcMeta = PORT_TYPE_META[wireDraft.sourceType];
+            const tgtMeta = PORT_TYPE_META[tgtPort.dataType];
+            showWireError(
+              `Incompatible wire: ${srcMeta.shortLabel} cannot connect to "${tgtPort.label}" (${tgtMeta.shortLabel}). Expected ${tgtMeta.acceptsHint}.`
+            );
+          }
+        }
+      } else {
+        const movedDist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (movedDist >= 10 && rect && onAddNodeAndConnect) {
+          const world = screenToWorld(e.clientX, e.clientY);
+          const popW = 264;
+          const popH = 330;
+          const sx = Math.min(Math.max(12, e.clientX - rect.left), Math.max(12, rect.width - popW - 12));
+          const sy = Math.min(Math.max(52, e.clientY - rect.top), Math.max(52, rect.height - popH - 12));
+          setQuickSearch('');
+          setQuickConnect({
+            sourceNodeId: wireDraft.sourceNodeId,
+            sourcePortId: wireDraft.sourcePortId,
+            sourceType: wireDraft.sourceType,
+            worldX: Math.round(world.x),
+            worldY: Math.round(world.y - 38),
+            screenX: sx,
+            screenY: sy,
+          });
         }
       }
       setWireDraft(null);
@@ -677,14 +862,47 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     setWireDraft(null);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onNativeWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-canvas-ui]')) return;
+      if (e.deltaY === 0) return;
+
       e.preventDefault();
       userInteractedRef.current = true;
-      const factor = e.deltaY < 0 ? 1.08 : 0.92;
-      setZoom((z) => Math.min(1.6, Math.max(0.45, Number((z * factor).toFixed(2)))));
-    }
-  };
+
+      const rect = el.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+
+      const prevZoom = zoomRef.current;
+      const prevPan = panRef.current;
+      const step = Math.abs(e.deltaY) < 40 ? 0.06 : 0.12;
+      const factor = e.deltaY < 0 ? 1 + step : 1 / (1 + step);
+      const nextZoom = Math.min(2.0, Math.max(0.35, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+
+      const worldX = (mouseX - prevPan.x) / prevZoom;
+      const worldY = (mouseY - prevPan.y) / prevZoom;
+      const nextPan = {
+        x: mouseX - worldX * nextZoom,
+        y: mouseY - worldY * nextZoom,
+      };
+
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+    };
+  }, []);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -702,6 +920,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     return m;
   }, [nodes]);
 
+  const quickConnectSuggestions = useMemo(() => {
+    if (!quickConnect) return [];
+    const srcNode = nodeMap.get(quickConnect.sourceNodeId);
+    const srcPort = srcNode?.outputs.find((p) => p.id === quickConnect.sourcePortId);
+    if (!srcNode || !srcPort) return [];
+    return getSuggestedNextNodes(srcNode, srcPort, quickSearch);
+  }, [quickConnect, nodeMap, quickSearch]);
+
   const buildBezierPath = (x1: number, y1: number, x2: number, y2: number) => {
     const dx = Math.max(46, Math.abs(x2 - x1) * 0.44);
     return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
@@ -715,7 +941,6 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}
       onPointerCancel={handleCanvasPointerCancel}
-      onWheel={handleWheel}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
       className="relative flex-1 h-full studio-dot-grid overflow-hidden select-none outline-none cursor-grab active:cursor-grabbing"
@@ -778,7 +1003,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           type="button"
           onClick={() => {
             userInteractedRef.current = true;
-            setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))));
+            setZoom((z) => Math.min(2.0, Number((z + 0.1).toFixed(2))));
           }}
           title="Zoom In"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB] border-b border-[#ECECE8]"
@@ -789,7 +1014,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           type="button"
           onClick={() => {
             userInteractedRef.current = true;
-            setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))));
+            setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))));
           }}
           title="Zoom Out"
           className="w-7 h-7 flex items-center justify-center text-[#374151] hover:bg-[#F5F2EB] border-b border-[#ECECE8]"
@@ -821,6 +1046,195 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         </button>
       </div>
 
+      {/* Bottom-Right Compact Wire Type Legend */}
+      <div
+        data-canvas-ui
+        className="absolute bottom-3 right-3 z-20 hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/95 border border-[#DCDCE0] shadow-xs text-[10px] font-mono text-[#4B5563]"
+      >
+        {PORT_TYPE_ORDER.map((dt) => {
+          const meta = PORT_TYPE_META[dt];
+          return (
+            <span
+              key={dt}
+              title={`${meta.label}: ${meta.description}`}
+              className="inline-flex items-center gap-1 cursor-help"
+            >
+              <span
+                style={{ backgroundColor: meta.color }}
+                className="w-2 h-2 rounded-full shrink-0"
+              />
+              <span>{meta.shortLabel}</span>
+            </span>
+          );
+        })}
+      </div>
+
+      {/* Wire Incompatibility Feedback Toast */}
+      {wireToast && (
+        <div
+          data-canvas-ui
+          className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FEF2F2] border border-[#FCA5A5] text-[#991B1B] text-[11.5px] font-medium shadow-md max-w-[90%]"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+          <span className="truncate">{wireToast}</span>
+        </div>
+      )}
+
+      {/* Quick-Connect Next-Node Suggestion Popover */}
+      {quickConnect && (() => {
+        const srcNode = nodeMap.get(quickConnect.sourceNodeId);
+        const srcPort = srcNode?.outputs.find((p) => p.id === quickConnect.sourcePortId);
+        if (!srcNode || !srcPort) return null;
+        const srcMeta = PORT_TYPE_META[srcPort.dataType];
+        const recommended = quickConnectSuggestions.filter((s) => s.recommended);
+        const others = quickConnectSuggestions.filter((s) => !s.recommended);
+
+        const renderRow = (item: typeof quickConnectSuggestions[number]) => {
+          const tgtMeta = PORT_TYPE_META[item.targetPort.dataType];
+          return (
+            <button
+              key={item.template.type}
+              type="button"
+              onClick={() => {
+                onAddNodeAndConnect?.(
+                  item.template,
+                  quickConnect.worldX,
+                  quickConnect.worldY,
+                  quickConnect.sourceNodeId,
+                  quickConnect.sourcePortId,
+                  item.targetPort.id
+                );
+                setQuickConnect(null);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#F5F2EB] flex items-start gap-2 transition-colors group"
+            >
+              <span
+                style={{
+                  backgroundColor: THEME_STYLES[item.template.theme]?.headerBg ?? '#EFF6FF',
+                  borderColor: THEME_STYLES[item.template.theme]?.border ?? '#BFDBFE',
+                  color: THEME_STYLES[item.template.theme]?.headerText ?? '#1E3A8A',
+                }}
+                className="mt-0.5 p-1 rounded-md border shrink-0"
+              >
+                {renderHeaderIcon(item.template.type)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11.5px] font-semibold text-[#1F2328] truncate">
+                    {item.template.title}
+                  </span>
+                  <span
+                    style={{
+                      backgroundColor: tgtMeta.bg,
+                      borderColor: tgtMeta.border,
+                      color: tgtMeta.color,
+                    }}
+                    className="px-1 py-px rounded border font-mono text-[8.5px] font-semibold shrink-0"
+                  >
+                    → {item.targetPort.label}
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#6B7280] truncate">{item.reason}</div>
+              </div>
+            </button>
+          );
+        };
+
+        return (
+          <div
+            data-canvas-ui
+            style={{ left: quickConnect.screenX, top: quickConnect.screenY }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute z-40 w-[264px] max-h-[330px] flex flex-col bg-white border border-[#DCDCE0] rounded-xl shadow-[0_10px_30px_rgba(15,23,42,0.16)] overflow-hidden"
+          >
+            <div className="px-3 py-2 bg-[#FAF9F6] border-b border-[#EAE6DC] flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#C99616] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-[#1F2328] truncate">
+                    Connect from {srcNode.title}
+                  </div>
+                  <div className="flex items-center gap-1 text-[9.5px] text-[#6B7280]">
+                    <span className="font-mono truncate">{srcPort.label}</span>
+                    <span
+                      style={{
+                        backgroundColor: srcMeta.bg,
+                        borderColor: srcMeta.border,
+                        color: srcMeta.color,
+                      }}
+                      className="px-1 py-px rounded border font-mono text-[8.5px] font-semibold"
+                    >
+                      {srcMeta.shortLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickConnect(null)}
+                className="p-0.5 rounded hover:bg-black/10 text-[#6B7280]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="px-2.5 py-1.5 border-b border-[#F1EFEA]">
+              <div className="relative">
+                <Search className="w-3 h-3 text-[#9CA3AF] absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={quickSearchInputRef}
+                  type="text"
+                  value={quickSearch}
+                  onChange={(e) => setQuickSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setQuickConnect(null);
+                    if (e.key === 'Enter' && quickConnectSuggestions.length > 0) {
+                      const top = quickConnectSuggestions[0];
+                      onAddNodeAndConnect?.(
+                        top.template,
+                        quickConnect.worldX,
+                        quickConnect.worldY,
+                        quickConnect.sourceNodeId,
+                        quickConnect.sourcePortId,
+                        top.targetPort.id
+                      );
+                      setQuickConnect(null);
+                    }
+                  }}
+                  placeholder="Filter compatible nodes..."
+                  className="w-full pl-6 pr-2 py-1 rounded-md border border-[#E2E6ED] bg-[#FAFBFD] text-[11px] text-[#1F2328] focus:outline-none focus:border-[#C99616]"
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+              {quickConnectSuggestions.length === 0 ? (
+                <div className="py-5 px-3 text-center text-[11px] text-[#6B7280]">
+                  No compatible nodes match "{quickSearch}".
+                </div>
+              ) : (
+                <>
+                  {recommended.length > 0 && (
+                    <div>
+                      <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[#9A7410]">
+                        Recommended Next
+                      </div>
+                      <div className="space-y-0.5">{recommended.map(renderRow)}</div>
+                    </div>
+                  )}
+                  {others.length > 0 && (
+                    <div>
+                      <div className="px-2 pt-1.5 pb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                        Other Compatible ({others.length})
+                      </div>
+                      <div className="space-y-0.5">{others.map(renderRow)}</div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Transformed World Space */}
       <div
         style={{
@@ -835,6 +1249,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             const src = nodeMap.get(edge.sourceNodeId);
             const tgt = nodeMap.get(edge.targetNodeId);
             if (!src || !tgt) return null;
+            const srcPort = src.outputs.find((p) => p.id === edge.sourcePortId);
+            const tgtPort = tgt.inputs.find((p) => p.id === edge.targetPortId);
+            const srcType: PortDataType = srcPort?.dataType ?? 'any';
+            const tgtType: PortDataType = tgtPort?.dataType ?? 'any';
+            const compatible = isPortTypeCompatible(srcType, tgtType);
+            const typeColor = PORT_TYPE_META[srcType].color;
             const p1 = getPortPosition(src, edge.sourcePortId, 'out');
             const p2 = getPortPosition(tgt, edge.targetPortId, 'in');
             const d = buildBezierPath(p1.x, p1.y, p2.x, p2.y);
@@ -856,7 +1276,16 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 onClick={(e) => {
                   e.stopPropagation();
                 }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedEdgeId(edge.id);
+                  onSelectNode(null);
+                  onOpenEdgeProperties?.(edge.id);
+                }}
               >
+                <title>
+                  {`${src.title}.${srcPort?.label ?? edge.sourcePortId} [${PORT_TYPE_META[srcType].shortLabel}] → ${tgt.title}.${tgtPort?.label ?? edge.targetPortId} [${PORT_TYPE_META[tgtType].shortLabel}] — Double-click for Wire Properties`}
+                </title>
                 {/* Wide invisible hit target for easy wire selection */}
                 <path
                   d={d}
@@ -878,8 +1307,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 <path
                   d={d}
                   fill="none"
-                  stroke={isSelected ? '#C99616' : '#8796AB'}
-                  strokeWidth={isSelected ? 2.6 : 1.7}
+                  stroke={isSelected ? '#C99616' : compatible ? typeColor : '#DC2626'}
+                  strokeOpacity={isSelected ? 1 : compatible ? 0.78 : 0.95}
+                  strokeWidth={isSelected ? 2.8 : compatible ? 2 : 2.2}
+                  strokeDasharray={compatible ? undefined : '5 3'}
                   strokeLinecap="round"
                   pointerEvents="none"
                 />
@@ -911,8 +1342,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             <path
               d={buildBezierPath(wireDraft.x1, wireDraft.y1, wireDraft.x2, wireDraft.y2)}
               fill="none"
-              stroke="#C99616"
-              strokeWidth={2}
+              stroke={PORT_TYPE_META[wireDraft.sourceType].color}
+              strokeWidth={2.2}
               strokeDasharray="5 3"
             />
           )}
@@ -1031,50 +1462,95 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   {Array.from({ length: Math.max(node.inputs.length, node.outputs.length) }).map((_, idx) => {
                     const inPort = node.inputs[idx];
                     const outPort = node.outputs[idx];
+                    const inMeta = inPort ? PORT_TYPE_META[inPort.dataType] : null;
+                    const outMeta = outPort ? PORT_TYPE_META[outPort.dataType] : null;
+                    const inCompatible =
+                      Boolean(wireDraft && inPort) &&
+                      node.id !== wireDraft!.sourceNodeId &&
+                      isPortTypeCompatible(wireDraft!.sourceType, inPort!.dataType);
+                    const inDimmed = Boolean(wireDraft && inPort && !inCompatible);
+                    const inConnected = inPort
+                      ? edges.some((e) => e.targetNodeId === node.id && e.targetPortId === inPort.id)
+                      : false;
+                    const outConnected = outPort
+                      ? edges.some((e) => e.sourceNodeId === node.id && e.sourcePortId === outPort.id)
+                      : false;
+
                     return (
                       <div
                         key={idx}
                         className="relative h-[18px] px-2.5 flex items-center justify-between gap-2"
                       >
-                        {inPort ? (
+                        {inPort && inMeta ? (
                           <div
                             data-port-in
                             data-node-id={node.id}
                             data-port-id={inPort.id}
-                            className="flex items-center min-w-0"
+                            className={`flex items-center gap-1 min-w-0 transition-opacity ${
+                              inDimmed ? 'opacity-30' : 'opacity-100'
+                            }`}
                           >
                             <div
                               data-port-in
                               data-node-id={node.id}
                               data-port-id={inPort.id}
-                              title={`Input: ${inPort.label} (${inPort.dataType})`}
-                              style={{ left: -6.5 }}
-                              className="absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full bg-white border-[2px] border-[#64748B] hover:border-[#C99616] hover:scale-125 transition-transform cursor-crosshair"
+                              title={getPortTooltip('in', inPort, node.title)}
+                              style={{
+                                left: -6.5,
+                                borderColor: inMeta.color,
+                                backgroundColor: inConnected || inCompatible ? inMeta.color : '#FFFFFF',
+                                boxShadow: inCompatible ? `0 0 0 3px ${inMeta.border}` : undefined,
+                              }}
+                              className={`absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full border-[2px] transition-transform ${
+                                inCompatible
+                                  ? 'scale-125 cursor-crosshair'
+                                  : inDimmed
+                                    ? 'cursor-not-allowed'
+                                    : 'hover:scale-125 cursor-crosshair'
+                              }`}
                             />
-                            <span className="text-[8.8px] text-[#6B7280] font-mono leading-none truncate">
+                            <span className="text-[8.6px] text-[#4B5563] font-mono leading-none truncate">
                               {inPort.label}
+                            </span>
+                            <span
+                              style={{ color: inMeta.color }}
+                              className="text-[7px] font-mono font-bold leading-none opacity-80 shrink-0"
+                            >
+                              {inMeta.shortLabel}
                             </span>
                           </div>
                         ) : (
                           <span />
                         )}
 
-                        {outPort ? (
-                          <div className="flex items-center justify-end min-w-0 ml-auto">
-                            <span className="text-[8.8px] text-[#4B5563] font-mono leading-none truncate text-right">
+                        {outPort && outMeta ? (
+                          <div className="flex items-center justify-end gap-1 min-w-0 ml-auto">
+                            <span
+                              style={{ color: outMeta.color }}
+                              className="text-[7px] font-mono font-bold leading-none opacity-80 shrink-0"
+                            >
+                              {outMeta.shortLabel}
+                            </span>
+                            <span className="text-[8.6px] text-[#374151] font-mono leading-none truncate text-right">
                               {outPort.label}
                             </span>
                             <div
-                              title={`Drag from ${outPort.label} (${outPort.dataType}) to connect`}
-                              style={{ right: -6.5, borderColor: theme.accent }}
+                              title={getPortTooltip('out', outPort, node.title)}
+                              style={{
+                                right: -6.5,
+                                borderColor: outMeta.color,
+                                backgroundColor: outConnected ? outMeta.color : '#FFFFFF',
+                              }}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
                                 containerRef.current?.focus({ preventScroll: true });
+                                setQuickConnect(null);
                                 const pos = getPortPosition(node, outPort.id, 'out');
                                 dragRef.current = {
                                   type: 'wire',
                                   nodeId: node.id,
                                   sourcePortId: outPort.id,
+                                  sourceType: outPort.dataType,
                                   startX: e.clientX,
                                   startY: e.clientY,
                                   origX: pos.x,
@@ -1083,6 +1559,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                                 setWireDraft({
                                   sourceNodeId: node.id,
                                   sourcePortId: outPort.id,
+                                  sourceType: outPort.dataType,
                                   x1: pos.x,
                                   y1: pos.y,
                                   x2: pos.x,
@@ -1090,7 +1567,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                                 });
                                 containerRef.current?.setPointerCapture(e.pointerId);
                               }}
-                              className="absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full bg-white border-[2px] hover:scale-125 transition-transform cursor-crosshair"
+                              className="absolute top-1/2 -translate-y-1/2 w-[10px] h-[10px] rounded-full border-[2px] hover:scale-125 transition-transform cursor-crosshair"
                             />
                           </div>
                         ) : null}
@@ -1110,6 +1587,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   <NodeLivePreview
                     node={node}
                     hasUpstreamImage={imageReachableNodeIds.has(node.id)}
+                    hasDetectionsInput={
+                      node.type === 'osd_annotator' &&
+                      edges.some((e) => e.targetNodeId === node.id && e.targetPortId === 'detections')
+                    }
                     liveFrameCanvas={liveFrameCanvas}
                     frameVersion={frameVersion}
                     stage={node.previewStage}

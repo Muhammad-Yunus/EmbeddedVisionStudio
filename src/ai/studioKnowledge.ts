@@ -1,4 +1,5 @@
 import { NODE_LIBRARY_CATALOG, NodeTemplate } from '../data/nodeCatalog';
+import { isPortTypeCompatible, PORT_TYPE_META } from '../data/portCompatibility';
 import {
   ConnectionMode,
   DeviceInfo,
@@ -91,6 +92,16 @@ export type AiStudioAction =
       title: string;
     }
   | {
+      type: 'undo';
+      title: string;
+      steps?: number;
+    }
+  | {
+      type: 'redo';
+      title: string;
+      steps?: number;
+    }
+  | {
       type: 'hardware_peripheral_io';
       title: string;
       operation: 'read_gpio' | 'write_gpio' | 'read_adc' | 'write_pwm' | 'scan_i2c' | 'list_sd';
@@ -150,10 +161,18 @@ export interface StudioLiveContext {
   recentLogs: Array<{
     timestamp: string;
     channel: 'system' | 'serial';
-    direction?: 'rx' | 'tx' | 'info' | 'error';
+    direction?: 'rx' | 'tx' | 'info' | 'success' | 'error';
     text: string;
   }>;
   latestReplLine: string;
+  undoStack?: {
+    canUndo: boolean;
+    canRedo: boolean;
+    undoCount: number;
+    redoCount: number;
+    lastUndoLabel?: string;
+    lastRedoLabel?: string;
+  };
 }
 
 export interface AiChatApiResponse {
@@ -191,16 +210,23 @@ TARGET HARDWARE: WeAct Studio STM32H743VIT6 CoreBoard V1.0 (OpenMV Firmware v4.4
 `.trim();
 
 export const INTERCONNECTION_KNOWLEDGE_GRAPH = `
-FLOW GRAPH INTERCONNECTION KNOWLEDGE GRAPH (DAG RULES):
-1. Strict DAG: Execution compiles via Kahn's topological sort into 1:1 OpenMV v4.4.1 MicroPython main.py. NEVER create cycles.
-2. Port Data-Type Compatibility Matrix:
-   - image -> image (camera_input.frame, video_reader.frame, frame_grabber.frame, image_file_loader.frame, or any *.annotated / *.image / *.mask / *.diff_img / *.frame_out -> any input port with dataType='image')
-   - detections -> detections or any (object_detection.detections, tflite_inference.detections, face_detection.faces, blob_detector.detections, pose_estimation.keypoints, object_tracker.tracks, polygon_zone.inside_objs, apriltag_detector.tags, etc.)
-   - boolean -> boolean or any (decision_logic.sd_log / alarm_out, push_button.pressed, person_detector.detected, counting_line.crossed, polygon_zone.intrusion, motion_diff.motion, threshold_comparator.triggered, signal_latch.active, timer_trigger.tick)
-   - number -> number or any (object_tracker.count, counting_line.total, polygon_zone.in_zone, classification.confidence, line_regression.error_px/theta_deg, optical_flow.speed, adc_input.voltage, i2c_sensor.reading, pid_controller.output)
-   - string -> string or any (classification.class_out, face_recognition.identity, code_scanner.payload, decision_logic.vcp_tx, uart_serial.rx_data)
-   - any -> any (decision_logic.display_out, counting_line.stats, apriltag_detector.pose, optical_flow.vector -> usb_vcp_debug.data, sd_card_mount.log_data, uart_serial.tx_data, osd_annotator.label, lcd_display.trigger)
-3. Canonical High-Performance OpenMV 4.4.1 Pipeline Topologies:
+FLOW GRAPH INTERCONNECTION KNOWLEDGE GRAPH (STRICT DAG & WIRE TYPING RULES):
+1. Strict DAG: Execution compiles via Kahn's topological sort into 1:1 OpenMV v4.4.1 MicroPython main.py. NEVER create cycles or self-loops.
+2. Strict Port Data-Type Compatibility Matrix (enforced by isPortTypeCompatible):
+   - image [IMG] -> image ONLY. CRITICAL: raw OpenMV 'image' frames CANNOT connect to 'any' ports (e.g. do NOT wire image -> osd_annotator.label, usb_vcp_debug.data, or lcd_display.trigger)!
+     Valid sources: camera_input.frame, video_reader.frame, frame_grabber.frame, image_file_loader.frame, or *.annotated / *.image / *.mask / *.diff_img / *.frame_out.
+     Note exact port IDs: canny_edges output port ID is "image" (NOT "edges").
+   - detections [DET] -> detections OR any (object_detection.detections, tflite_inference.detections, face_detection.faces, blob_detector.detections, pose_estimation.keypoints, object_tracker.tracks, polygon_zone.inside_objs, apriltag_detector.tags).
+     CRITICAL: For bounding-box/HUD overlays, ALWAYS wire detector.detections -> osd_annotator.detections ("boxes"). Do NOT dump pose_estimation.keypoints (17-tuple list) or raw detections lists into osd_annotator.label!
+   - boolean [BOOL] -> boolean OR any (decision_logic.sd_log/alarm_out, push_button.pressed, person_detector.detected, counting_line.crossed, polygon_zone.intrusion, motion_diff.motion, threshold_comparator.triggered, signal_latch.active, timer_trigger.tick).
+   - number [NUM] -> number OR any (object_tracker.count, counting_line.total, polygon_zone.in_zone, classification.confidence, line_regression.error_px/theta_deg, optical_flow.speed, adc_input.voltage, i2c_sensor.reading, pid_controller.output).
+   - string [STR] -> string OR any (classification.class_out, face_recognition.identity, code_scanner.payload, decision_logic.vcp_tx, uart_serial.rx_data).
+   - any [ANY] -> any ONLY (decision_logic.display_out, counting_line.stats, apriltag_detector.pose, optical_flow.vector -> usb_vcp_debug.data, sd_card_mount.log_data, uart_serial.tx_data, osd_annotator.label, lcd_display.trigger). Never wire an 'any' output into a strongly typed input like 'image', 'boolean', 'number', 'string', or 'detections'.
+3. Upgraded Display & HUD Overlay Capabilities:
+   - osd_annotator: accepts image + optional label(any) + optional detections(detections/"boxes")! Supports drawMode ("box" | "corners" | "center" | "label_only"), boxColor, showLabels. Use this whenever a user wants custom bounding-box/overlay rendering on the framebuffer before lcd_display.
+   - lcd_display: accepts image + optional trigger(any). Supports custom primitive drawing via drawShape ("none" | "rect" | "filled_rect" | "circle" | "line" | "cross"), shapeX, shapeY, shapeW, shapeH, shapeColor in addition to text at (x, y).
+4. Canonical High-Performance OpenMV 4.4.1 Pipeline Topologies:
+   - [Object Detection + Custom HUD + LCD]: camera_input(frame) -> object_detection(image -> detections, annotated) -> osd_annotator(image + detections -> image) -> lcd_display(image) & usb_vcp_debug(data)
    - [Object Detection + Tracking + Line Counter]: camera_input(frame) -> image_preprocessor(image->image) -> object_detection(image -> detections, annotated) -> object_tracker(image + detections -> tracks, count, annotated) -> counting_line(image + tracks -> total, crossed, stats, annotated) -> lcd_display(image) & usb_vcp_debug(data) & pwm_buzzer(enable)
    - [Polygon Intrusion Zone Alert]: camera_input(frame) -> object_detection(image -> detections, annotated) -> polygon_zone(image + detections -> in_zone, intrusion, annotated) -> signal_latch(trigger -> active) -> pwm_buzzer(enable) & onboard_led(state) & sd_card_storage(image + trigger)
    - [Face Detection + LBP Face Recognition]: camera_input(pixformat='GRAYSCALE', frame) -> face_detection(image -> faces, annotated) -> face_recognition(image + faces -> identity, annotated) -> osd_annotator(image + label -> image) -> lcd_display(image) & usb_vcp_debug(data)
@@ -262,6 +288,7 @@ export function buildStudioLiveContext(params: {
   pinLiveValues: Record<string, string>;
   logs: LogEntry[];
   latestReplLine: string;
+  undoStack?: StudioLiveContext['undoStack'];
 }): StudioLiveContext {
   return {
     viewMode: params.viewMode,
@@ -300,6 +327,7 @@ export function buildStudioLiveContext(params: {
       text: l.text.slice(0, 300),
     })),
     latestReplLine: params.latestReplLine,
+    undoStack: params.undoStack,
   };
 }
 
@@ -311,30 +339,105 @@ const templateByType = new Map<string, NodeTemplate>(
   NODE_LIBRARY_CATALOG.map((t) => [t.type, t])
 );
 
-function resolveOutputPortId(node: FlowNode, requestedId: string, targetDataType?: string): string | null {
+function findOutputPortStrict(
+  node: FlowNode,
+  requestedId: string
+): FlowNode['outputs'][number] | null {
   if (node.outputs.length === 0) return null;
   const exact = node.outputs.find((p) => p.id === requestedId);
-  if (exact) return exact.id;
+  if (exact) return exact;
   const byLabel = node.outputs.find((p) => p.label === requestedId);
-  if (byLabel) return byLabel.id;
-  if (targetDataType && targetDataType !== 'any') {
-    const byType = node.outputs.find((p) => p.dataType === targetDataType);
-    if (byType) return byType.id;
-  }
-  return node.outputs[0].id;
+  if (byLabel) return byLabel;
+  return null;
 }
 
-function resolveInputPortId(node: FlowNode, requestedId: string, sourceDataType?: string): string | null {
+function findInputPortStrict(
+  node: FlowNode,
+  requestedId: string
+): FlowNode['inputs'][number] | null {
   if (node.inputs.length === 0) return null;
   const exact = node.inputs.find((p) => p.id === requestedId);
-  if (exact) return exact.id;
+  if (exact) return exact;
   const byLabel = node.inputs.find((p) => p.label === requestedId);
-  if (byLabel) return byLabel.id;
-  if (sourceDataType) {
-    const byType = node.inputs.find((p) => p.dataType === sourceDataType || p.dataType === 'any');
-    if (byType) return byType.id;
+  if (byLabel) return byLabel;
+  return null;
+}
+
+function resolveCompatiblePortPair(
+  srcNode: FlowNode,
+  requestedSrcId: string,
+  tgtNode: FlowNode,
+  requestedTgtId: string
+): {
+  srcPort: FlowNode['outputs'][number] | null;
+  tgtPort: FlowNode['inputs'][number] | null;
+  reason?: string;
+} {
+  if (srcNode.outputs.length === 0) {
+    return { srcPort: null, tgtPort: null, reason: `${srcNode.type} has no output ports` };
   }
-  return node.inputs[0].id;
+  if (tgtNode.inputs.length === 0) {
+    return { srcPort: null, tgtPort: null, reason: `${tgtNode.type} has no input ports` };
+  }
+
+  const exactSrc = findOutputPortStrict(srcNode, requestedSrcId);
+  const exactTgt = findInputPortStrict(tgtNode, requestedTgtId);
+
+  // Case 1: Both ports matched by exact ID/label — validate strict compatibility
+  if (exactSrc && exactTgt) {
+    if (isPortTypeCompatible(exactSrc.dataType, exactTgt.dataType)) {
+      return { srcPort: exactSrc, tgtPort: exactTgt };
+    }
+    const srcMeta = PORT_TYPE_META[exactSrc.dataType]?.shortLabel ?? exactSrc.dataType;
+    const tgtMeta = PORT_TYPE_META[exactTgt.dataType]?.shortLabel ?? exactTgt.dataType;
+    return {
+      srcPort: null,
+      tgtPort: null,
+      reason: `incompatible port types (${exactSrc.id}:${srcMeta} -> ${exactTgt.id}:${tgtMeta})`,
+    };
+  }
+
+  // Case 2: One side matched; only infer the missing side if strictly compatible
+  if (exactSrc && !exactTgt) {
+    const exactTypeTgt = tgtNode.inputs.find((p) => p.dataType === exactSrc.dataType);
+    if (exactTypeTgt && isPortTypeCompatible(exactSrc.dataType, exactTypeTgt.dataType)) {
+      return { srcPort: exactSrc, tgtPort: exactTypeTgt };
+    }
+    const compatTgt = tgtNode.inputs.find((p) => isPortTypeCompatible(exactSrc.dataType, p.dataType));
+    if (compatTgt) {
+      return { srcPort: exactSrc, tgtPort: compatTgt };
+    }
+    const srcMeta = PORT_TYPE_META[exactSrc.dataType]?.shortLabel ?? exactSrc.dataType;
+    return {
+      srcPort: null,
+      tgtPort: null,
+      reason: `target port "${requestedTgtId}" not found on ${tgtNode.type} and none accepts ${srcMeta}`,
+    };
+  }
+
+  if (!exactSrc && exactTgt) {
+    const exactTypeSrc = srcNode.outputs.find((p) => p.dataType === exactTgt.dataType);
+    if (exactTypeSrc && isPortTypeCompatible(exactTypeSrc.dataType, exactTgt.dataType)) {
+      return { srcPort: exactTypeSrc, tgtPort: exactTgt };
+    }
+    const compatSrc = srcNode.outputs.find((p) => isPortTypeCompatible(p.dataType, exactTgt.dataType));
+    if (compatSrc) {
+      return { srcPort: compatSrc, tgtPort: exactTgt };
+    }
+    const tgtMeta = PORT_TYPE_META[exactTgt.dataType]?.shortLabel ?? exactTgt.dataType;
+    return {
+      srcPort: null,
+      tgtPort: null,
+      reason: `source port "${requestedSrcId}" not found on ${srcNode.type} and none provides ${tgtMeta}`,
+    };
+  }
+
+  // Case 3: Neither port ID matched — refuse blind fallback to [0]
+  return {
+    srcPort: null,
+    tgtPort: null,
+    reason: `ports "${requestedSrcId}" / "${requestedTgtId}" not found on ${srcNode.type} -> ${tgtNode.type}`,
+  };
 }
 
 function estimateNodeHeight(node: FlowNode): number {
@@ -458,19 +561,19 @@ export function materializeAiFlowGraph(
       continue;
     }
 
-    const tentativeTargetPort = tgtNode.inputs.find(
-      (p) => p.id === es.targetPortId || p.label === es.targetPortId
+    const { srcPort, tgtPort, reason } = resolveCompatiblePortPair(
+      srcNode,
+      es.sourcePortId,
+      tgtNode,
+      es.targetPortId
     );
-    const srcPortId = resolveOutputPortId(srcNode, es.sourcePortId, tentativeTargetPort?.dataType);
-    const srcPort = srcNode.outputs.find((p) => p.id === srcPortId);
-    const tgtPortId = resolveInputPortId(tgtNode, es.targetPortId, srcPort?.dataType);
 
-    if (!srcPortId || !tgtPortId) {
-      skippedWarnings.push(`Skipped edge ${srcId} -> ${tgtId} (incompatible ports).`);
+    if (!srcPort || !tgtPort) {
+      skippedWarnings.push(`Skipped edge ${srcId}.${es.sourcePortId} -> ${tgtId}.${es.targetPortId} (${reason ?? 'incompatible ports'}).`);
       continue;
     }
 
-    const key = `${srcId}:${srcPortId}->${tgtId}:${tgtPortId}`;
+    const key = `${srcId}:${srcPort.id}->${tgtId}:${tgtPort.id}`;
     if (edgeKeys.has(key)) continue;
 
     if (createsCycle(srcId, tgtId)) {
@@ -482,9 +585,9 @@ export function materializeAiFlowGraph(
     validEdges.push({
       id: `e_ai_${Date.now().toString(36)}_${i}`,
       sourceNodeId: srcId,
-      sourcePortId: srcPortId,
+      sourcePortId: srcPort.id,
       targetNodeId: tgtId,
-      targetPortId: tgtPortId,
+      targetPortId: tgtPort.id,
     });
     addedEdgeCount++;
   }

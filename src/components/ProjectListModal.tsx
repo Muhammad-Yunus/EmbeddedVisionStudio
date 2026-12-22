@@ -5,6 +5,7 @@ import {
   Database,
   FolderOpen,
   GitBranch,
+  History,
   Pencil,
   Plus,
   Save,
@@ -25,6 +26,7 @@ interface ProjectListModalProps {
   onRenameProject: (id: string, name: string, description: string) => Promise<void>;
   onDuplicateProject: (id: string) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
+  onOpenVersions?: (id: string) => void;
 }
 
 function formatDateTime(iso: string): string {
@@ -54,6 +56,7 @@ export const ProjectListModal: React.FC<ProjectListModalProps> = ({
   onRenameProject,
   onDuplicateProject,
   onDeleteProject,
+  onOpenVersions,
 }) => {
   const [search, setSearch] = useState('');
   const [createMode, setCreateMode] = useState<'blank' | 'from-current' | null>(null);
@@ -363,6 +366,17 @@ export const ProjectListModal: React.FC<ProjectListModalProps> = ({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
+                        {onOpenVersions && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            title="Version History (save & restore snapshots)"
+                            onClick={() => onOpenVersions(project.id)}
+                            className="h-8 w-8 rounded-lg border border-[#DCD6C8] bg-white hover:bg-[#FEF6D0] hover:border-[#D9B643] text-[#374151] hover:text-[#5C4400] inline-flex items-center justify-center disabled:opacity-50"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={isBusy}

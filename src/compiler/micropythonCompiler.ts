@@ -1842,6 +1842,12 @@ export function compileFlowGraphToMicroPython(
         const textY = pyNum(node.params.textY, 4);
         const [tr, tg, tb] = resolveLcdRgbTuple(node.params.textColor, [255, 255, 0]);
         const [br, bg, bb] = resolveLcdRgbTuple(node.params.bgColor, [0, 0, 0]);
+        const drawShape = typeof node.params.drawShape === 'string' ? node.params.drawShape : 'none';
+        const sx = pyNum(node.params.shapeX, 8);
+        const sy = pyNum(node.params.shapeY, 8);
+        const sw = pyNum(node.params.shapeW, 40);
+        const sh = pyNum(node.params.shapeH, 24);
+        const [sr, sg, sb] = resolveLcdRgbTuple(node.params.shapeColor, [0, 255, 255]);
         pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is None:`);
         body.push(`        if lcd_canvas_${v} is None:`);
@@ -1851,6 +1857,17 @@ export function compileFlowGraphToMicroPython(
           body.push(`        lcd_canvas_${v}.draw_rectangle(0, 0, lcd_canvas_${v}.width(), lcd_canvas_${v}.height(), color=(${br}, ${bg}, ${bb}), fill=True)`);
         }
         body.push(`        ${imgOut} = lcd_canvas_${v}`);
+        if (drawShape === 'rect') {
+          body.push(`    ${imgOut}.draw_rectangle(${sx}, ${sy}, ${sw}, ${sh}, color=(${sr}, ${sg}, ${sb}), thickness=1)`);
+        } else if (drawShape === 'filled_rect') {
+          body.push(`    ${imgOut}.draw_rectangle(${sx}, ${sy}, ${sw}, ${sh}, color=(${sr}, ${sg}, ${sb}), fill=True)`);
+        } else if (drawShape === 'circle') {
+          body.push(`    ${imgOut}.draw_circle(${sx}, ${sy}, ${sw}, color=(${sr}, ${sg}, ${sb}), thickness=1)`);
+        } else if (drawShape === 'line') {
+          body.push(`    ${imgOut}.draw_line(${sx}, ${sy}, ${sw}, ${sh}, color=(${sr}, ${sg}, ${sb}), thickness=1)`);
+        } else if (drawShape === 'cross') {
+          body.push(`    ${imgOut}.draw_cross(${sx}, ${sy}, color=(${sr}, ${sg}, ${sb}), size=${sw}, thickness=1)`);
+        }
         if (customText) {
           const textLines = customText.split(/\\n|\r?\n/).slice(0, 6);
           textLines.forEach((lineText, idx) => {
@@ -1858,10 +1875,13 @@ export function compileFlowGraphToMicroPython(
               `    ${imgOut}.draw_string(${textX}, ${textY + idx * 12}, ${pyStr(lineText)}, color=(${tr}, ${tg}, ${tb}))`
             );
           });
+          body.push(`    if ${overlayIn} is not None:`);
+          const ovrY = Math.min(Math.max(0, h - 12), textY + textLines.length * 12 + 2);
+          body.push(`        ${imgOut}.draw_string(${textX}, ${ovrY}, str(${overlayIn})[:26], color=(${tr}, ${tg}, ${tb}))`);
+        } else {
+          body.push(`    if ${overlayIn} is not None:`);
+          body.push(`        ${imgOut}.draw_string(${textX}, ${textY}, str(${overlayIn})[:26], color=(${tr}, ${tg}, ${tb}))`);
         }
-        body.push(`    if ${overlayIn} is not None:`);
-        const ovrY = customText ? Math.min(66, textY + 14) : textY;
-        body.push(`        ${imgOut}.draw_string(${textX}, ${ovrY}, str(${overlayIn})[:26], color=(${tr}, ${tg}, ${tb}))`);
         body.push(`    if lcd_${v} is not None:`);
         body.push(`        try:`);
         body.push(`            if hasattr(lcd_${v}, "display"):`);
@@ -1883,13 +1903,52 @@ export function compileFlowGraphToMicroPython(
       }
       case 'osd_annotator': {
         const lblIn = resolveInput(node.id, 'label', '""');
+        const detIn = resolveInput(node.id, 'detections', 'None');
         const imgOut = outVar(node.id, 'image');
+        const drawMode = typeof node.params.drawMode === 'string' ? node.params.drawMode : 'box';
+        const showLabels = node.params.showLabels !== false;
+        const [br, bg, bb] = resolveLcdRgbTuple(node.params.boxColor, [0, 255, 0]);
         pushMutatingImageRef(node.id, 'image', imgOut, body);
         body.push(`    if ${imgOut} is None:`);
         body.push(`        if osd_canvas_${v} is None:`);
         body.push(`            osd_canvas_${v} = _alloc_rgb565_canvas(160, 80)`);
         body.push(`        osd_canvas_${v}.clear()`);
         body.push(`        ${imgOut} = osd_canvas_${v}`);
+        if (detIn !== 'None') {
+          body.push(`    if ${detIn}:`);
+          body.push(`        for _d in ${detIn}:`);
+          body.push(`            _r, _lbl, _sc = None, "", None`);
+          body.push(`            if isinstance(_d, dict):`);
+          body.push(`                _r = _d.get("rect") or (_d.get("x"), _d.get("y"), _d.get("w"), _d.get("h"))`);
+          body.push(`                _lbl = str(_d.get("label") or _d.get("class") or _d.get("name") or _d.get("payload") or "")`);
+          body.push(`                _sc = _d.get("score") if _d.get("score") is not None else _d.get("confidence")`);
+          body.push(`            elif hasattr(_d, "rect"):`);
+          body.push(`                _r = _d.rect()`);
+          body.push(`            elif isinstance(_d, (tuple, list)) and len(_d) >= 4:`);
+          body.push(`                _r = (_d[0], _d[1], _d[2], _d[3])`);
+          body.push(`            if _r and len(_r) >= 4 and _r[0] is not None:`);
+          body.push(`                _rx, _ry, _rw, _rh = int(_r[0]), int(_r[1]), int(_r[2]), int(_r[3])`);
+          if (drawMode === 'box') {
+            body.push(`                ${imgOut}.draw_rectangle(_rx, _ry, _rw, _rh, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+          } else if (drawMode === 'corners') {
+            body.push(`                _cl = max(4, min(_rw, _rh) // 4)`);
+            body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx + _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw - _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx + _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw - _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+            body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=1)`);
+          } else if (drawMode === 'center') {
+            body.push(`                ${imgOut}.draw_cross(_rx + _rw // 2, _ry + _rh // 2, color=(${br}, ${bg}, ${bb}), size=5)`);
+          }
+          if (showLabels) {
+            body.push(`                if _lbl or _sc is not None:`);
+            body.push(`                    _txt = ("%s %.0f%%" % (_lbl, float(_sc) * 100.0)) if (_sc is not None and float(_sc) <= 1.0) else (_lbl if _lbl else str(_sc))`);
+            body.push(`                    ${imgOut}.draw_string(_rx, max(0, _ry - 10), _txt[:18], color=(${br}, ${bg}, ${bb}))`);
+          }
+        }
         body.push(`    ${imgOut}.draw_string(${pyNum(node.params.x, 4)}, ${pyNum(node.params.y, 4)}, ${pyStr(node.params.prefix ?? 'VAL:')} + str(${lblIn}), color=(255, 255, 0))`);
         if (node.params.showFps !== false) {
           body.push(`    ${imgOut}.draw_string(4, max(0, ${imgOut}.height() - 12), "FPS:%.1f" % clock.fps(), color=(0, 255, 0))`);
@@ -2119,8 +2178,14 @@ export function compileFlowGraphToMicroPython(
         const alarmOut = outVar(node.id, 'alarm_out');
         body.push(`    _raw_dets_${v} = ${detIn} if isinstance(${detIn}, (list, tuple)) else []`);
         body.push(`    detections = [d for d in _raw_dets_${v} if not isinstance(d, dict) or d.get("area", ${minArea}) >= ${minArea}]`);
+        const hasButtonWire = incomingByPort.has(`${node.id}:button`);
+        const condUsesButton = /\bbutton_pressed\b/.test(condRaw);
         body.push(`    button_pressed = bool(${btnIn})`);
-        body.push(`    _cond_${v} = bool((${condRaw}) or button_pressed)`);
+        if (hasButtonWire && !condUsesButton) {
+          body.push(`    _cond_${v} = bool((${condRaw}) or button_pressed)`);
+        } else {
+          body.push(`    _cond_${v} = bool(${condRaw})`);
+        }
         body.push(`    ${sdOut} = _cond_${v}`);
         body.push(`    ${dispOut} = {"active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);
         body.push(`    ${vcpOut} = {"frame": frame_idx, "active": _cond_${v}, "count": len(detections), "fps": round(clock.fps(), 1)}`);

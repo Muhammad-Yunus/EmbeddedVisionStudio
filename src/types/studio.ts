@@ -96,7 +96,7 @@ export interface LogEntry {
   id: string;
   timestamp: string;
   channel: 'system' | 'serial';
-  direction?: 'rx' | 'tx' | 'info' | 'error';
+  direction?: 'rx' | 'tx' | 'info' | 'success' | 'error';
   text: string;
 }
 

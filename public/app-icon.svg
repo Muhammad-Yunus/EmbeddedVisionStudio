@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Embedded Vision Studio Icon">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7D84B" />
+      <stop offset="55%" stop-color="#E5B924" />
+      <stop offset="100%" stop-color="#C99616" />
+    </linearGradient>
+    <linearGradient id="chipGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2D3038" />
+      <stop offset="100%" stop-color="#17191E" />
+    </linearGradient>
+    <radialGradient id="lensOuter" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="72%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#090C10" />
+    </radialGradient>
+    <radialGradient id="lensGlass" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.95" />
+      <stop offset="40%" stop-color="#2563EB" stop-opacity="0.88" />
+      <stop offset="75%" stop-color="#0F294A" stop-opacity="0.98" />
+      <stop offset="100%" stop-color="#070B12" stop-opacity="1" />
+    </radialGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#5B4105" flood-opacity="0.32" />
+    </filter>
+  </defs>
+
+  <!-- Rounded Golden App Squircle -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bgGrad)" />
+  <rect x="14" y="14" width="228" height="228" rx="50" fill="none" stroke="#FFF4B8" stroke-opacity="0.45" stroke-width="2.5" />
+
+  <!-- Subtle Flow-Graph Circuit Traces -->
+  <g fill="none" stroke="#5A4208" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round">
+    <path d="M 38 66 L 62 66" />
+    <path d="M 194 66 L 218 66" />
+    <path d="M 38 190 L 62 190" />
+    <path d="M 194 190 L 218 190" />
+  </g>
+  <g fill="#FEF6D0" stroke="#8A6100" stroke-width="2.5" stroke-opacity="0.55">
+    <circle cx="38" cy="66" r="5" />
+    <circle cx="218" cy="66" r="5" />
+    <circle cx="38" cy="190" r="5" />
+    <circle cx="218" cy="190" r="5" />
+  </g>
+
+  <!-- MCU Package Pins (Top, Bottom, Left, Right) -->
+  <g fill="#2B281E">
+    <!-- Top Pins -->
+    <rect x="84" y="34" width="12" height="24" rx="4" />
+    <rect x="108" y="34" width="12" height="24" rx="4" />
+    <rect x="132" y="34" width="12" height="24" rx="4" />
+    <rect x="156" y="34" width="12" height="24" rx="4" />
+    <!-- Bottom Pins -->
+    <rect x="84" y="198" width="12" height="24" rx="4" />
+    <rect x="108" y="198" width="12" height="24" rx="4" />
+    <rect x="132" y="198" width="12" height="24" rx="4" />
+    <rect x="156" y="198" width="12" height="24" rx="4" />
+    <!-- Left Pins -->
+    <rect x="34" y="84" width="24" height="12" rx="4" />
+    <rect x="34" y="108" width="24" height="12" rx="4" />
+    <rect x="34" y="132" width="24" height="12" rx="4" />
+    <rect x="34" y="156" width="24" height="12" rx="4" />
+    <!-- Right Pins -->
+    <rect x="198" y="84" width="24" height="12" rx="4" />
+    <rect x="198" y="108" width="24" height="12" rx="4" />
+    <rect x="198" y="132" width="24" height="12" rx="4" />
+    <rect x="198" y="156" width="24" height="12" rx="4" />
+  </g>
+
+  <!-- Central Dark STM32 MCU Die -->
+  <g filter="url(#softShadow)">
+    <rect x="54" y="54" width="148" height="148" rx="28" fill="url(#chipGrad)" />
+    <rect x="56" y="56" width="144" height="144" rx="26" fill="none" stroke="#F3CC38" stroke-opacity="0.35" stroke-width="2" />
+  </g>
+
+  <!-- Viewfinder / Object-Detection Corner Brackets -->
+  <g fill="none" stroke="#F7D84B" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 74 92 L 74 80 Q 74 74 80 74 L 92 74" />
+    <path d="M 164 74 L 176 74 Q 182 74 182 80 L 182 92" />
+    <path d="M 74 164 L 74 176 Q 74 182 80 182 L 92 182" />
+    <path d="M 164 182 L 176 182 Q 182 182 182 176 L 182 164" />
+  </g>
+
+  <!-- Vision Camera Lens Assembly -->
+  <circle cx="128" cy="128" r="46" fill="url(#lensOuter)" stroke="#3F4452" stroke-width="3" />
+  <circle cx="128" cy="128" r="35" fill="#0B111B" stroke="#F3CC38" stroke-opacity="0.85" stroke-width="2.5" />
+  <circle cx="128" cy="128" r="27" fill="url(#lensGlass)" />
+
+  <!-- Subtle Aperture Iris Highlight Arc -->
+  <path d="M 106 116 A 26 26 0 0 1 140 105" fill="none" stroke="#93C5FD" stroke-opacity="0.65" stroke-width="2.5" stroke-linecap="round" />
+
+  <!-- Central Pupil / Sensor Core -->
+  <circle cx="128" cy="128" r="11" fill="#090D16" />
+  <circle cx="128" cy="128" r="4.5" fill="#F3CC38" fill-opacity="0.92" />
+
+  <!-- Crisp Glass Specular Highlights -->
+  <circle cx="117" cy="116" r="5" fill="#FFFFFF" fill-opacity="0.88" />
+  <circle cx="137" cy="139" r="2.2" fill="#BAE6FD" fill-opacity="0.7" />
+</svg>

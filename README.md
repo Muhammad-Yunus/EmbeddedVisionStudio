@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./public/app-icon.svg" alt="Embedded Vision Studio" width="96" height="96" />
+
 # Embedded Vision Studio
 
 **Visual Flow IDE, Hardware Digital Twin, and Live USB Debugger for OpenMV on WeAct STM32H743VIT6**

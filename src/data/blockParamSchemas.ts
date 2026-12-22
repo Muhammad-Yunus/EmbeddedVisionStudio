@@ -164,12 +164,7 @@ const PWM_TIMER_OPTIONS: SelectOption[] = [
   { value: 2, label: 'TIM2 (PA0, PA15)' },
   { value: 3, label: 'TIM3 (PB0, PB1)' },
   { value: 4, label: 'TIM4 (PB7–PB9, PD14–PD15)' },
-  { value: 5, label: 'TIM5' },
-  { value: 8, label: 'TIM8' },
-  { value: 12, label: 'TIM12' },
   { value: 15, label: 'TIM15 (PE5, PE6)' },
-  { value: 16, label: 'TIM16' },
-  { value: 17, label: 'TIM17' },
 ];
 
 const PWM_CHANNEL_OPTIONS: SelectOption[] = [
@@ -427,6 +422,33 @@ const GLOBAL_PARAM_SELECTS: Record<string, SelectParamSpec> = {
  * (e.g. `bus`, `baudRate`, `channel`, `mode`, `width`, `height`, `threshold`, `freqHz`).
  */
 const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>> = {
+  video_reader: {
+    path: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/input.bin',
+      options: [
+        { value: '/sd/input.bin', label: '/sd/input.bin (Default)' },
+        { value: '/sd/sample.bin', label: '/sd/sample.bin' },
+        { value: '/sd/test.bin', label: '/sd/test.bin' },
+        { value: '/flash/input.bin', label: '/flash/input.bin (Internal Flash)' },
+      ],
+    },
+  },
+  image_file_loader: {
+    path: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/reference.pgm',
+      options: [
+        { value: '/sd/reference.pgm', label: '/sd/reference.pgm (Grayscale PGM)' },
+        { value: '/sd/sample.bmp', label: '/sd/sample.bmp (RGB BMP)' },
+        { value: '/sd/sample.ppm', label: '/sd/sample.ppm (RGB PPM)' },
+        { value: '/sd/capture.jpg', label: '/sd/capture.jpg (JPEG)' },
+        { value: '/flash/reference.pgm', label: '/flash/reference.pgm (Flash)' },
+      ],
+    },
+  },
   frame_grabber: {
     skipFramesMs: {
       valueType: 'number',
@@ -444,7 +466,78 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
       ],
     },
   },
+  tflite_inference: {
+    model: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'trained.tflite',
+      options: [
+        { value: 'trained.tflite', label: 'trained.tflite (Flash Root — Default)' },
+        { value: '/sd/trained.tflite', label: '/sd/trained.tflite (MicroSD)' },
+        { value: '/sd/model_int8.tflite', label: '/sd/model_int8.tflite (INT8 CMSIS-NN)' },
+        { value: 'mobilenet.tflite', label: 'mobilenet.tflite' },
+        { value: '/sd/mobilenet.tflite', label: '/sd/mobilenet.tflite' },
+      ],
+    },
+    labels: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'labels.txt',
+      options: [
+        { value: 'labels.txt', label: 'labels.txt (Flash Root — Default)' },
+        { value: '/sd/labels.txt', label: '/sd/labels.txt (MicroSD)' },
+      ],
+    },
+  },
+  object_detection: {
+    model: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'fomo_96x96.tflite',
+      options: [
+        { value: 'fomo_96x96.tflite', label: 'fomo_96x96.tflite (Default)' },
+        { value: '/sd/fomo_96x96.tflite', label: '/sd/fomo_96x96.tflite (MicroSD)' },
+        { value: 'trained.tflite', label: 'trained.tflite (Flash Root)' },
+        { value: '/sd/trained.tflite', label: '/sd/trained.tflite (MicroSD)' },
+        { value: 'fomo_face.tflite', label: 'fomo_face.tflite' },
+      ],
+    },
+    labels: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'bg,object  or  /sd/labels.txt',
+      options: [
+        { value: 'bg,object', label: 'bg,object (Default)' },
+        { value: 'background,person', label: 'background,person' },
+        { value: 'background,defect', label: 'background,defect' },
+        { value: 'background,bottle,can', label: 'background,bottle,can' },
+        { value: 'labels.txt', label: 'labels.txt (File on Flash)' },
+        { value: '/sd/labels.txt', label: '/sd/labels.txt (File on MicroSD)' },
+      ],
+    },
+  },
   classification: {
+    model: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'mobilenet.tflite',
+      options: [
+        { value: 'mobilenet.tflite', label: 'mobilenet.tflite (Default)' },
+        { value: '/sd/mobilenet.tflite', label: '/sd/mobilenet.tflite (MicroSD)' },
+        { value: 'trained.tflite', label: 'trained.tflite (Flash Root)' },
+        { value: '/sd/trained.tflite', label: '/sd/trained.tflite (MicroSD)' },
+        { value: '/sd/qc_defect_int8.tflite', label: '/sd/qc_defect_int8.tflite' },
+      ],
+    },
+    labels: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'labels.txt',
+      options: [
+        { value: 'labels.txt', label: 'labels.txt (Flash Root — Default)' },
+        { value: '/sd/labels.txt', label: '/sd/labels.txt (MicroSD)' },
+      ],
+    },
     scaleMul: {
       valueType: 'number',
       options: [
@@ -479,6 +572,27 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
     },
   },
   face_recognition: {
+    dbDir: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/faces',
+      options: [
+        { value: '/sd/faces', label: '/sd/faces (Default)' },
+        { value: '/sd/users', label: '/sd/users' },
+        { value: '/flash/faces', label: '/flash/faces (Internal Flash)' },
+      ],
+    },
+    subjects: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 's1,s2,s3',
+      options: [
+        { value: 's1,s2,s3', label: 's1,s2,s3 (Default 3 Subjects)' },
+        { value: 's1,s2', label: 's1,s2 (2 Subjects)' },
+        { value: 'admin,user', label: 'admin,user' },
+        { value: 'alice,bob,charlie', label: 'alice,bob,charlie' },
+      ],
+    },
     samplesPerSubject: {
       valueType: 'number',
       options: [
@@ -490,7 +604,31 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
       ],
     },
   },
+  pose_estimation: {
+    model: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'movenet_int8.tflite',
+      options: [
+        { value: 'movenet_int8.tflite', label: 'movenet_int8.tflite (Default)' },
+        { value: '/sd/movenet_int8.tflite', label: '/sd/movenet_int8.tflite (MicroSD)' },
+        { value: '/sd/pose_heatmap.tflite', label: '/sd/pose_heatmap.tflite' },
+        { value: 'trained.tflite', label: 'trained.tflite (Flash Root)' },
+      ],
+    },
+  },
   semantic_segmentation: {
+    model: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'seg_model.tflite',
+      options: [
+        { value: 'seg_model.tflite', label: 'seg_model.tflite (Default)' },
+        { value: '/sd/seg_model.tflite', label: '/sd/seg_model.tflite (MicroSD)' },
+        { value: '/sd/road_seg_int8.tflite', label: '/sd/road_seg_int8.tflite' },
+        { value: 'trained.tflite', label: 'trained.tflite (Flash Root)' },
+      ],
+    },
     classIndex: {
       valueType: 'number',
       options: [
@@ -502,6 +640,21 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 5, label: 'Class 5' },
         { value: 6, label: 'Class 6' },
         { value: 7, label: 'Class 7' },
+      ],
+    },
+  },
+  polygon_zone: {
+    points: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'x1,y1;x2,y2;x3,y3;x4,y4',
+      options: [
+        { value: '30,20;130,20;145,100;15,100', label: 'Trapezoid QQVGA (Default)' },
+        { value: '20,20;140,20;140,100;20,100', label: 'Center Box QQVGA' },
+        { value: '0,60;160,60;160,120;0,120', label: 'Lower Half QQVGA' },
+        { value: '0,0;80,0;80,120;0,120', label: 'Left Half QQVGA' },
+        { value: '80,0;160,0;160,120;80,120', label: 'Right Half QQVGA' },
+        { value: '60,40;260,40;290,200;30,200', label: 'Trapezoid QVGA (320×240)' },
       ],
     },
   },
@@ -539,6 +692,17 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
     },
   },
   template_matching: {
+    templatePath: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/template.pgm',
+      options: [
+        { value: '/sd/template.pgm', label: '/sd/template.pgm (Default)' },
+        { value: '/sd/fiducial.pgm', label: '/sd/fiducial.pgm (PCB Fiducial)' },
+        { value: '/sd/logo.pgm', label: '/sd/logo.pgm' },
+        { value: '/flash/template.pgm', label: '/flash/template.pgm (Flash)' },
+      ],
+    },
     step: {
       valueType: 'number',
       options: [
@@ -680,8 +844,94 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 240, label: '240 px (ST7789 / ILI9341)' },
       ],
     },
+    text: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'Optional overlay text (\\n for new line)',
+      options: [
+        { value: '', label: '(None — Video / Overlay Only)' },
+        { value: 'READY', label: 'READY' },
+        { value: 'OK', label: 'OK' },
+        { value: 'ALERT', label: 'ALERT' },
+        { value: 'SCANNING...', label: 'SCANNING...' },
+        { value: 'STM32H743', label: 'STM32H743' },
+      ],
+    },
+    drawShape: {
+      valueType: 'string',
+      options: [
+        { value: 'none', label: 'None (Text / Video Only)' },
+        { value: 'rect', label: 'Rectangle Outline (draw_rectangle)' },
+        { value: 'filled_rect', label: 'Filled Box (fill=True)' },
+        { value: 'circle', label: 'Circle (shapeW = radius)' },
+        { value: 'line', label: 'Line (shapeX,Y → shapeW,H)' },
+        { value: 'cross', label: 'Crosshair (shapeW = size)' },
+      ],
+    },
+    shapeColor: {
+      valueType: 'string',
+      options: [
+        { value: 'cyan', label: 'Cyan (#00FFFF)' },
+        { value: 'green', label: 'Green (#00FF00)' },
+        { value: 'yellow', label: 'Yellow (#FFFF00)' },
+        { value: 'red', label: 'Red (#FF3B30)' },
+        { value: 'orange', label: 'Orange (#FF9500)' },
+        { value: 'blue', label: 'Blue (#38BDF8)' },
+        { value: 'white', label: 'White (#FFFFFF)' },
+        { value: 'black', label: 'Black (#000000)' },
+      ],
+    },
+  },
+  osd_annotator: {
+    prefix: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: 'VAL:',
+      options: [
+        { value: 'VAL:', label: 'VAL: (Default)' },
+        { value: 'CNT:', label: 'CNT:' },
+        { value: 'ID:', label: 'ID:' },
+        { value: 'CLS:', label: 'CLS:' },
+        { value: 'POS:', label: 'POS:' },
+        { value: 'ERR:', label: 'ERR:' },
+        { value: 'FPS:', label: 'FPS:' },
+        { value: '', label: '(No Prefix)' },
+      ],
+    },
+    drawMode: {
+      valueType: 'string',
+      options: [
+        { value: 'box', label: 'Bounding Box (Rectangle)' },
+        { value: 'corners', label: 'Corner Brackets (HUD)' },
+        { value: 'center', label: 'Center Crosshair Dot' },
+        { value: 'label_only', label: 'Label Text Only' },
+      ],
+    },
+    boxColor: {
+      valueType: 'string',
+      options: [
+        { value: 'green', label: 'Green (#00FF00)' },
+        { value: 'cyan', label: 'Cyan (#00FFFF)' },
+        { value: 'yellow', label: 'Yellow (#FFFF00)' },
+        { value: 'red', label: 'Red (#FF3B30)' },
+        { value: 'orange', label: 'Orange (#FF9500)' },
+        { value: 'white', label: 'White (#FFFFFF)' },
+      ],
+    },
   },
   sd_card_storage: {
+    filepath: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/capture.jpg',
+      options: [
+        { value: '/sd/capture.jpg', label: '/sd/capture.jpg (Default)' },
+        { value: '/sd/snapshot.jpg', label: '/sd/snapshot.jpg' },
+        { value: '/sd/alert.jpg', label: '/sd/alert.jpg' },
+        { value: '/sd/defect.jpg', label: '/sd/defect.jpg' },
+        { value: '/flash/capture.jpg', label: '/flash/capture.jpg (Flash)' },
+      ],
+    },
     quality: {
       valueType: 'number',
       allowCustom: true,
@@ -692,6 +942,17 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
     },
   },
   mjpeg_recorder: {
+    filepath: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/clip.mjpeg',
+      options: [
+        { value: '/sd/clip.mjpeg', label: '/sd/clip.mjpeg (Default)' },
+        { value: '/sd/event.mjpeg', label: '/sd/event.mjpeg' },
+        { value: '/sd/motion.mjpeg', label: '/sd/motion.mjpeg' },
+        { value: '/sd/timelapse.mjpeg', label: '/sd/timelapse.mjpeg' },
+      ],
+    },
     quality: {
       valueType: 'number',
       allowCustom: true,
@@ -714,6 +975,20 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 600, label: '600 frames (~30 s)' },
         { value: 1200, label: '1,200 frames (~1 min)' },
         { value: 3000, label: '3,000 frames (~2.5 min)' },
+      ],
+    },
+  },
+  sd_card_mount: {
+    logCsv: {
+      valueType: 'string',
+      allowCustom: true,
+      placeholder: '/sd/telemetry.csv',
+      options: [
+        { value: '/sd/telemetry.csv', label: '/sd/telemetry.csv (Default)' },
+        { value: '/sd/events.csv', label: '/sd/events.csv' },
+        { value: '/sd/detections.csv', label: '/sd/detections.csv' },
+        { value: '/sd/sensor_log.csv', label: '/sd/sensor_log.csv' },
+        { value: '/flash/telemetry.csv', label: '/flash/telemetry.csv (Flash)' },
       ],
     },
   },
@@ -897,6 +1172,21 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 4000, label: '4000 Hz (4 kHz High Piezo)' },
       ],
     },
+    dutyPct: {
+      valueType: 'number',
+      allowCustom: true,
+      min: 0,
+      max: 100,
+      step: 5,
+      options: [
+        { value: 0, label: '0% (Muted)' },
+        { value: 10, label: '10% (Quiet)' },
+        { value: 25, label: '25% (Low)' },
+        { value: 50, label: '50% (Max Volume — Default)' },
+        { value: 75, label: '75% (High Duty)' },
+        { value: 100, label: '100% (DC High)' },
+      ],
+    },
   },
   servo_controller: {
     timer: {
@@ -906,6 +1196,32 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
     channel: {
       valueType: 'number',
       options: PWM_CHANNEL_OPTIONS,
+    },
+    minDeg: {
+      valueType: 'number',
+      allowCustom: true,
+      min: -180,
+      max: 180,
+      step: 5,
+      options: [
+        { value: -90, label: '-90° (Standard — Default)' },
+        { value: -60, label: '-60°' },
+        { value: -45, label: '-45°' },
+        { value: 0, label: '0° (0–180° Servo)' },
+      ],
+    },
+    maxDeg: {
+      valueType: 'number',
+      allowCustom: true,
+      min: -180,
+      max: 180,
+      step: 5,
+      options: [
+        { value: 45, label: '45°' },
+        { value: 60, label: '60°' },
+        { value: 90, label: '90° (Standard — Default)' },
+        { value: 180, label: '180° (Full Sweep)' },
+      ],
     },
   },
   gpio_pin: {
@@ -1041,6 +1357,10 @@ const NUMERIC_CONSTRAINTS: Record<string, NumericParamConstraint> = {
   y: { min: 0, max: 480, step: 1, unit: 'px' },
   textX: { min: 0, max: 320, step: 1, unit: 'px' },
   textY: { min: 0, max: 240, step: 1, unit: 'px' },
+  shapeX: { min: 0, max: 320, step: 1, unit: 'px' },
+  shapeY: { min: 0, max: 240, step: 1, unit: 'px' },
+  shapeW: { min: 1, max: 320, step: 1, unit: 'px' },
+  shapeH: { min: 1, max: 240, step: 1, unit: 'px' },
 };
 
 const NODE_SCOPED_NUMERIC_CONSTRAINTS: Record<string, Record<string, NumericParamConstraint>> = {
@@ -1067,6 +1387,59 @@ export function getNumericParamConstraint(
   key: string
 ): NumericParamConstraint | undefined {
   return NODE_SCOPED_NUMERIC_CONSTRAINTS[nodeType]?.[key] ?? NUMERIC_CONSTRAINTS[key];
+}
+
+/**
+ * Returns a short explanation when a parameter is ignored under the block's currently selected mode
+ * (e.g. `strength` when `image_preprocessor.filter !== 'lens_corr'`), or null if active.
+ */
+export function getParamInactiveReason(
+  nodeType: string,
+  key: string,
+  params: Record<string, string | number | boolean>
+): string | null {
+  if (nodeType === 'face_detection' && String(params.engine) === 'fomo_face_detection') {
+    if (key === 'stages' || key === 'scaleFactor') return 'Haar mode only';
+  }
+  if (nodeType === 'image_preprocessor' && key === 'strength' && String(params.filter) !== 'lens_corr') {
+    return 'lens_corr only';
+  }
+  if (nodeType === 'spatial_filter') {
+    const method = String(params.method);
+    if (key === 'unsharp' && method !== 'gaussian') return 'gaussian only';
+    if (key === 'kernelSize' && method === 'cartoon') return 'Unused in cartoon';
+  }
+  if (nodeType === 'find_lines' && String(params.mode) === 'lines') {
+    if (key === 'mergeDistance' || key === 'maxThetaDiff') return 'line_segments only';
+  }
+  if (nodeType === 'lcd_display' && String(params.drawShape ?? 'none') === 'none') {
+    if (['shapeX', 'shapeY', 'shapeW', 'shapeH', 'shapeColor'].includes(key)) {
+      return 'drawShape is none';
+    }
+  }
+  if (nodeType === 'lcd_display' && ['circle', 'cross'].includes(String(params.drawShape ?? 'none'))) {
+    if (key === 'shapeH') return 'Unused for circle/cross';
+  }
+  return null;
+}
+
+/**
+ * Returns a mismatch warning when a PWM block's timer/channel diverges from the selected STM32H743 pin.
+ */
+export function getPwmPinMismatchWarning(
+  nodeType: string,
+  params: Record<string, string | number | boolean>
+): string | null {
+  if (nodeType !== 'pwm_buzzer' && nodeType !== 'servo_controller') return null;
+  const pin = typeof params.pin === 'string' ? params.pin.trim().toUpperCase() : '';
+  const mapping = STM32H743_PWM_PIN_MAP[pin];
+  if (!mapping) return null;
+  const curTim = Number(params.timer);
+  const curCh = Number(params.channel);
+  if (curTim !== mapping.timer || curCh !== mapping.channel) {
+    return `Pin ${pin} maps to ${mapping.afLabel}, not TIM${curTim}_CH${curCh}. Re-select the pin to auto-sync.`;
+  }
+  return null;
 }
 
 /**

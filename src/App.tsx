@@ -15,15 +15,22 @@ import { MlTrainingStudio } from './components/MlTrainingStudio';
 import { AiAssistantPanel } from './components/AiAssistantPanel';
 import { PresetGalleryModal } from './components/PresetGalleryModal';
 import { ProjectListModal } from './components/ProjectListModal';
+import { VersionHistoryModal } from './components/VersionHistoryModal';
 import { FirmwareFlashModal } from './components/FirmwareFlashModal';
 import {
   activateProjectOnServer,
   createProjectOnServer,
+  createProjectVersionOnServer,
   deleteProjectOnServer,
+  deleteProjectVersionOnServer,
   duplicateProjectOnServer,
   fetchActiveProject,
   fetchProjectsList,
+  fetchProjectVersions,
+  formatApiErrorMessage,
   ProjectSummary,
+  ProjectVersionSummary,
+  restoreProjectVersionOnServer,
   StoredProject,
   updateProjectOnServer,
 } from './api/projectsApi';
@@ -39,6 +46,7 @@ import {
 } from './data/projectPresets';
 import { INITIAL_STM32H743_PINS } from './data/stm32h743Pinout';
 import { resolveSyncedNodeUpdates } from './data/blockParamSchemas';
+import { isPortTypeCompatible } from './data/portCompatibility';
 import { INITIAL_FLOW_EDGES, INITIAL_FLOW_NODES, NODE_LIBRARY_CATALOG, NodeTemplate } from './data/nodeCatalog';
 import { compileFlowGraphToMicroPython } from './compiler/micropythonCompiler';
 import {
@@ -102,6 +110,7 @@ export default function App() {
   const [fitRequestVersion, setFitRequestVersion] = useState(0);
   const [highlightedResource, setHighlightedResource] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   // === Server-Side SQLite Project State (zero localStorage / IndexedDB) ===
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -110,6 +119,17 @@ export default function App() {
   const [showProjectsModal, setShowProjectsModal] = useState<boolean>(false);
   const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
   const [isProjectBusy, setIsProjectBusy] = useState<boolean>(false);
+  const [showVersionModal, setShowVersionModal] = useState<boolean>(false);
+  const [versionTargetProject, setVersionTargetProject] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [projectVersions, setProjectVersions] = useState<ProjectVersionSummary[]>([]);
+  const [isLoadingVersions, setIsLoadingVersions] = useState<boolean>(false);
+  const [isVersionBusy, setIsVersionBusy] = useState<boolean>(false);
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const versionLoadSeqRef = useRef<number>(0);
+  const versionBusyRef = useRef<boolean>(false);
 
   // === STM32H743 Pinout & Software Module State ===
   const [pins, setPins] = useState<Stm32PinConfig[]>(INITIAL_STM32H743_PINS);
@@ -120,6 +140,48 @@ export default function App() {
   const [edges, setEdges] = useState<FlowEdge[]>(INITIAL_FLOW_EDGES);
 
   const [customCode, setCustomCode] = useState<string | null>(null);
+
+  // === App-Wide Undo / Redo History (Shared by User & AI Agent) ===
+  const MAX_HISTORY_STEPS = 40;
+  type HistorySnapshot = {
+    nodes: FlowNode[];
+    edges: FlowEdge[];
+    pins: Stm32PinConfig[];
+    customCode: string | null;
+    presetId: string | null;
+    softwareModules: string[];
+    label: string;
+  };
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+  const nodesRef = useRef<FlowNode[]>(nodes);
+  const edgesRef = useRef<FlowEdge[]>(edges);
+  const pinsRef = useRef<Stm32PinConfig[]>(pins);
+  const customCodeRef = useRef<string | null>(customCode);
+  const activePresetIdRef = useRef<string | null>(activePresetId);
+  const softwareModulesRef = useRef<string[]>(softwareModules);
+  const undoStackRef = useRef<HistorySnapshot[]>([]);
+  const redoStackRef = useRef<HistorySnapshot[]>([]);
+  const lastMoveSnapshotAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+  useEffect(() => {
+    edgesRef.current = edges;
+  }, [edges]);
+  useEffect(() => {
+    pinsRef.current = pins;
+  }, [pins]);
+  useEffect(() => {
+    customCodeRef.current = customCode;
+  }, [customCode]);
+  useEffect(() => {
+    activePresetIdRef.current = activePresetId;
+  }, [activePresetId]);
+  useEffect(() => {
+    softwareModulesRef.current = softwareModules;
+  }, [softwareModules]);
 
   // === Hardware USB Connection & Live Video State ===
   const serialDriverRef = useRef<OpenMVSerialDriver>(new OpenMVSerialDriver());
@@ -210,9 +272,9 @@ export default function App() {
     (
       channel: 'system' | 'serial',
       text: string,
-      direction: 'rx' | 'tx' | 'info' | 'error' = 'info'
+      direction: 'rx' | 'tx' | 'info' | 'success' | 'error' = 'info'
     ) => {
-      const cleaned = text.replace(/\r/g, '').trimEnd();
+      const cleaned = String(text ?? '').replace(/\r/g, '').trimEnd();
       if (!cleaned) return;
       const lines = cleaned.split('\n');
       const ts = getTimestamp();
@@ -305,8 +367,24 @@ export default function App() {
     [nodes, selectedNodeId]
   );
 
+  const selectedEdge = useMemo(
+    () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
+    [edges, selectedEdgeId]
+  );
+
   const handleOpenNodeProperties = useCallback((nodeId: string) => {
     setSelectedNodeId(nodeId);
+    setSelectedEdgeId(null);
+    setShowRightPanel(true);
+    setRightSidebarTab('properties');
+    if (window.innerWidth < 1520) {
+      setShowAiPanel(false);
+    }
+  }, []);
+
+  const handleOpenEdgeProperties = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+    setSelectedNodeId(null);
     setShowRightPanel(true);
     setRightSidebarTab('properties');
     if (window.innerWidth < 1520) {
@@ -538,7 +616,7 @@ export default function App() {
         `USB VCP connected (${portLabel} @ ${negotiatedBaud} baud) · ${arch} · FW ${fw} · Sensor: ${sensorName} · Script: ${
           isRunning ? 'RUNNING' : 'IDLE'
         }`,
-        'rx'
+        'success'
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -577,7 +655,7 @@ export default function App() {
         scriptRunning: false,
       });
       setConnectionMode('micropython-repl');
-      appendLog('system', `MicroPython REPL connected on ${portLabel}.`, 'info');
+      appendLog('system', `MicroPython REPL connected on ${portLabel}.`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       appendLog('system', `MicroPython REPL connection failed: ${msg}`, 'error');
@@ -824,7 +902,7 @@ export default function App() {
           `Executed MicroPython script (${activeCode.length} bytes) on STM32H743 (status: ${
             running ? 'RUNNING' : 'STOPPED/EXITED'
           }).`,
-          running ? 'info' : 'error'
+          running ? 'success' : 'error'
         );
         if (startupTx.trim()) {
           appendLog(
@@ -842,7 +920,7 @@ export default function App() {
       try {
         await driver.execReplPasteScript(activeCode);
         setDeviceInfo((d) => ({ ...d, scriptRunning: true }));
-        appendLog('system', 'Uploaded & started script via MicroPython REPL Paste Mode.', 'info');
+        appendLog('system', 'Uploaded & started script via MicroPython REPL Paste Mode.', 'success');
       } catch (err) {
         appendLog('system', `REPL upload failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       }
@@ -986,7 +1064,7 @@ export default function App() {
               ? ' Script is RUNNING live on STM32H743.'
               : ' Saved to flash, but script exited immediately — check Serial Monitor for Python error.'
         }`,
-        res.resetTriggered || res.scriptRunning ? 'info' : 'error'
+        res.resetTriggered || res.scriptRunning ? 'success' : 'error'
       );
       if (res.startupOutput) {
         appendLog(
@@ -1157,6 +1235,11 @@ export default function App() {
     const driver = serialDriverRef.current;
     if (!driver.isConnected()) {
       appendLog('serial', cmd, 'tx');
+      appendLog(
+        'serial',
+        '[REPL] Board belum terhubung. Klik Connect → OpenMV USB VCP (atau MicroPython REPL) terlebih dahulu.',
+        'error'
+      );
       appendLog('system', 'Cannot transmit serial bytes: no USB Serial port connected.', 'error');
       return;
     }
@@ -1195,7 +1278,39 @@ export default function App() {
           appendLog('serial', '[REPL] Executed (no output printed).', 'info');
         }
       } else {
-        await driver.sendReplText(cmd + lineEnding);
+        const lower = cmd.trim().toLowerCase();
+        if (lower === 'ctrl-c' || lower === '^c') {
+          await driver.sendReplText('\x03\x03');
+          appendLog('serial', '[REPL] Sent Ctrl-C interrupt.', 'info');
+        } else if (lower === 'ctrl-d' || lower === '^d') {
+          await driver.sendReplText('\x04');
+          appendLog('serial', '[REPL] Sent Ctrl-D soft reset.', 'info');
+        } else if (lower === 'ctrl-b' || lower === '^b') {
+          await driver.sendReplText('\x02');
+          appendLog('serial', '[REPL] Sent Ctrl-B (exit raw REPL).', 'info');
+        } else {
+          const rxBefore = logs.filter((l) => l.channel === 'serial' && l.direction === 'rx').length;
+          await driver.sendReplText(cmd + lineEnding);
+          // Give raw REPL a moment to echo; log a hint only if board appears stuck silently
+          setTimeout(() => {
+            setLogs((curr) => {
+              const rxAfter = curr.filter((l) => l.channel === 'serial' && l.direction === 'rx').length;
+              if (rxAfter === rxBefore) {
+                return [
+                  ...curr,
+                  {
+                    id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    timestamp: new Date().toTimeString().slice(0, 8),
+                    channel: 'serial',
+                    direction: 'info',
+                    text: '[REPL] No echo received from MicroPython REPL. Click Ctrl-C first if main.py is running, or reconnect in OpenMV USB VCP mode.',
+                  },
+                ];
+              }
+              return curr;
+            });
+          }, 900);
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1220,7 +1335,7 @@ export default function App() {
       a.download = `openmv_h743_frame_${Date.now()}.png`;
       a.click();
       URL.revokeObjectURL(url);
-      appendLog('system', 'Captured live USB video frame snapshot (.png).', 'info');
+      appendLog('system', 'Captured live USB video frame snapshot (.png).', 'success');
     }, 'image/png');
   };
 
@@ -1255,7 +1370,7 @@ export default function App() {
           a.download = `openmv_h743_capture_${Date.now()}.webm`;
           a.click();
           URL.revokeObjectURL(url);
-          appendLog('system', `Saved recorded USB video (${(blob.size / 1024).toFixed(1)} KB .webm).`, 'info');
+          appendLog('system', `Saved recorded USB video (${(blob.size / 1024).toFixed(1)} KB .webm).`, 'success');
         }
       };
 
@@ -1270,26 +1385,59 @@ export default function App() {
   };
 
   // === Server SQLite Project Hydration & CRUD ===
-  const applyStoredProject = useCallback((project: StoredProject) => {
-    setActiveProjectId(project.id);
-    setActiveProjectName(project.name);
-    setActivePresetId(project.presetId);
-    setPins(project.pins.length > 0 ? project.pins : INITIAL_STM32H743_PINS);
-    setNodes(project.nodes);
-    setEdges(project.edges);
-    setSoftwareModules(
-      project.softwareModules.length > 0 ? project.softwareModules : ['sensor', 'image', 'time', 'pyb']
-    );
-    setCustomCode(project.customCode);
-    setSelectedNodeId(null);
-    setFitRequestVersion((v) => v + 1);
-  }, []);
+  const applyStoredProject = useCallback(
+    (project: StoredProject, options?: { resetHistory?: boolean }) => {
+      const resetHistory = options?.resetHistory !== false;
+      const nextMods =
+        project.softwareModules.length > 0 ? project.softwareModules : ['sensor', 'image', 'time', 'pyb'];
+      const nextPins = project.pins.length > 0 ? project.pins : INITIAL_STM32H743_PINS;
+      setActiveProjectId(project.id);
+      setActiveProjectName(project.name);
+      setActivePresetId(project.presetId);
+      setPins(nextPins);
+      setNodes(project.nodes);
+      setEdges(project.edges);
+      setSoftwareModules(nextMods);
+      setCustomCode(project.customCode);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setFitRequestVersion((v) => v + 1);
+      nodesRef.current = project.nodes;
+      edgesRef.current = project.edges;
+      pinsRef.current = nextPins;
+      customCodeRef.current = project.customCode;
+      activePresetIdRef.current = project.presetId;
+      softwareModulesRef.current = nextMods;
+      if (resetHistory) {
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setUndoStack([]);
+        setRedoStack([]);
+      }
+    },
+    []
+  );
 
   const refreshProjectsList = useCallback(async () => {
     const data = await fetchProjectsList();
     setProjects(data.projects);
     return data;
   }, []);
+
+  const refreshProjectsListSafe = useCallback(
+    async (context: string) => {
+      try {
+        await refreshProjectsList();
+      } catch (refreshErr) {
+        appendLog(
+          'system',
+          `[DB] ${context} succeeded, but refreshing projects list failed: ${formatApiErrorMessage(refreshErr)}`,
+          'error'
+        );
+      }
+    },
+    [refreshProjectsList, appendLog]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -1311,7 +1459,7 @@ export default function App() {
         if (cancelled) return;
         appendLog(
           'system',
-          `Unable to load projects from server SQLite DB: ${err instanceof Error ? err.message : String(err)}`,
+          `Unable to load projects from server SQLite DB: ${formatApiErrorMessage(err)}`,
           'error'
         );
       }
@@ -1350,16 +1498,16 @@ export default function App() {
         });
         setActiveProjectId(saved.id);
       }
-      await refreshProjectsList();
+      await refreshProjectsListSafe(`Save project "${saved.name}"`);
       appendLog(
         'system',
         `Saved project "${saved.name}" (${saved.nodes.length} nodes, ${saved.edges.length} links) to server SQLite database.`,
-        'info'
+        'success'
       );
     } catch (err) {
       appendLog(
         'system',
-        `Failed to save project to server SQLite DB: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to save project to server SQLite DB: ${formatApiErrorMessage(err)}`,
         'error'
       );
     } finally {
@@ -1374,7 +1522,7 @@ export default function App() {
     edges,
     softwareModules,
     customCode,
-    refreshProjectsList,
+    refreshProjectsListSafe,
     appendLog,
   ]);
 
@@ -1384,7 +1532,7 @@ export default function App() {
       try {
         const project = await activateProjectOnServer(id);
         applyStoredProject(project);
-        await refreshProjectsList();
+        await refreshProjectsListSafe(`Open project "${project.name}"`);
         setShowProjectsModal(false);
         appendLog(
           'system',
@@ -1394,14 +1542,14 @@ export default function App() {
       } catch (err) {
         appendLog(
           'system',
-          `Failed to open project: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to open project: ${formatApiErrorMessage(err)}`,
           'error'
         );
       } finally {
         setIsProjectBusy(false);
       }
     },
-    [applyStoredProject, refreshProjectsList, appendLog]
+    [applyStoredProject, refreshProjectsListSafe, appendLog]
   );
 
   const handleCreateProject = useCallback(
@@ -1434,13 +1582,13 @@ export default function App() {
               }
         );
         applyStoredProject(created);
-        await refreshProjectsList();
+        await refreshProjectsListSafe(`Create project "${created.name}"`);
         setShowProjectsModal(false);
-        appendLog('system', `Created project "${created.name}" in server SQLite database.`, 'info');
+        appendLog('system', `Created project "${created.name}" in server SQLite database.`, 'success');
       } catch (err) {
         appendLog(
           'system',
-          `Failed to create project: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to create project: ${formatApiErrorMessage(err)}`,
           'error'
         );
       } finally {
@@ -1455,7 +1603,7 @@ export default function App() {
       softwareModules,
       customCode,
       applyStoredProject,
-      refreshProjectsList,
+      refreshProjectsListSafe,
       appendLog,
     ]
   );
@@ -1468,19 +1616,22 @@ export default function App() {
         if (id === activeProjectId) {
           setActiveProjectName(updated.name);
         }
-        await refreshProjectsList();
-        appendLog('system', `Updated project details for "${updated.name}" in SQLite DB.`, 'info');
+        setVersionTargetProject((prev) =>
+          prev && prev.id === id ? { ...prev, name: updated.name } : prev
+        );
+        await refreshProjectsListSafe(`Rename project "${updated.name}"`);
+        appendLog('system', `Updated project details for "${updated.name}" in SQLite DB.`, 'success');
       } catch (err) {
         appendLog(
           'system',
-          `Failed to rename project: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to rename project: ${formatApiErrorMessage(err)}`,
           'error'
         );
       } finally {
         setIsProjectBusy(false);
       }
     },
-    [activeProjectId, refreshProjectsList, appendLog]
+    [activeProjectId, refreshProjectsListSafe, appendLog]
   );
 
   const handleDuplicateProject = useCallback(
@@ -1489,19 +1640,19 @@ export default function App() {
       try {
         const copy = await duplicateProjectOnServer(id);
         applyStoredProject(copy);
-        await refreshProjectsList();
-        appendLog('system', `Duplicated project as "${copy.name}" in SQLite DB.`, 'info');
+        await refreshProjectsListSafe(`Duplicate project "${copy.name}"`);
+        appendLog('system', `Duplicated project as "${copy.name}" in SQLite DB.`, 'success');
       } catch (err) {
         appendLog(
           'system',
-          `Failed to duplicate project: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to duplicate project: ${formatApiErrorMessage(err)}`,
           'error'
         );
       } finally {
         setIsProjectBusy(false);
       }
     },
-    [applyStoredProject, refreshProjectsList, appendLog]
+    [applyStoredProject, refreshProjectsListSafe, appendLog]
   );
 
   const handleDeleteProject = useCallback(
@@ -1512,19 +1663,26 @@ export default function App() {
         if (res.nextActiveProject && (id === activeProjectId || !activeProjectId)) {
           applyStoredProject(res.nextActiveProject);
         }
-        await refreshProjectsList();
+        if (versionTargetProject?.id === id) {
+          versionLoadSeqRef.current += 1;
+          setShowVersionModal(false);
+          setVersionTargetProject(null);
+          setProjectVersions([]);
+          setVersionError(null);
+        }
+        await refreshProjectsListSafe(`Delete project ${id}`);
         appendLog('system', 'Deleted project from server SQLite database.', 'info');
       } catch (err) {
         appendLog(
           'system',
-          `Failed to delete project: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to delete project: ${formatApiErrorMessage(err)}`,
           'error'
         );
       } finally {
         setIsProjectBusy(false);
       }
     },
-    [activeProjectId, applyStoredProject, refreshProjectsList, appendLog]
+    [activeProjectId, versionTargetProject, applyStoredProject, refreshProjectsListSafe, appendLog]
   );
 
   const handleExportJson = () => {
@@ -1579,7 +1737,7 @@ export default function App() {
       appendLog(
         'system',
         `Imported "${created.name}" from ${file.name} and saved to server SQLite DB.`,
-        'info'
+        'success'
       );
     } catch (err) {
       appendLog('system', `Invalid flow JSON file: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -1596,6 +1754,385 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  // === History Snapshot Helpers (Undo / Redo) ===
+  const cloneSnapshot = useCallback(
+    (label: string): HistorySnapshot => ({
+      nodes: nodesRef.current.map((n) => ({
+        ...n,
+        params: { ...n.params },
+        boundPins: n.boundPins ? [...n.boundPins] : undefined,
+      })),
+      edges: edgesRef.current.map((e) => ({ ...e })),
+      pins: pinsRef.current.map((p) => ({ ...p })),
+      customCode: customCodeRef.current,
+      presetId: activePresetIdRef.current,
+      softwareModules: [...softwareModulesRef.current],
+      label,
+    }),
+    []
+  );
+
+  const commitHistorySnapshot = useCallback((snap: HistorySnapshot) => {
+    const nextUndo = [...undoStackRef.current, snap].slice(-MAX_HISTORY_STEPS);
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    setUndoStack(nextUndo);
+    setRedoStack([]);
+  }, []);
+
+  const pushHistorySnapshot = useCallback(
+    (label: string) => {
+      commitHistorySnapshot(cloneSnapshot(label));
+    },
+    [cloneSnapshot, commitHistorySnapshot]
+  );
+
+  // === Server SQLite Project Version History ===
+  const handleOpenVersionHistory = useCallback(
+    async (projectId?: string) => {
+      if (versionBusyRef.current) {
+        appendLog('system', '[VersionHistory] Operation in progress; please wait before switching.', 'info');
+        return;
+      }
+      const seq = ++versionLoadSeqRef.current;
+      const resolvedId = projectId ?? activeProjectId;
+      if (!resolvedId) {
+        setVersionTargetProject(null);
+        setProjectVersions([]);
+        setIsLoadingVersions(false);
+        setVersionError('Simpan proyek terlebih dahulu ke server sebelum membuka riwayat versi.');
+        setShowProjectsModal(false);
+        setShowVersionModal(true);
+        appendLog('system', '[VersionHistory] Opened without an active server project ID.', 'info');
+        return;
+      }
+      const summary = projects.find((p) => p.id === resolvedId);
+      const targetName =
+        summary?.name ?? (resolvedId === activeProjectId ? activeProjectName : 'Project');
+      setShowProjectsModal(false);
+      setVersionTargetProject({ id: resolvedId, name: targetName });
+      setProjectVersions([]);
+      setVersionError(null);
+      setIsLoadingVersions(true);
+      setShowVersionModal(true);
+      try {
+        const list = await fetchProjectVersions(resolvedId);
+        if (seq !== versionLoadSeqRef.current) {
+          console.debug('[VersionHistory] Ignored stale version list response', { resolvedId, seq });
+          return;
+        }
+        setProjectVersions(list);
+      } catch (err) {
+        if (seq !== versionLoadSeqRef.current) return;
+        setProjectVersions([]);
+        const message = formatApiErrorMessage(err);
+        setVersionError(message);
+        appendLog(
+          'system',
+          `[VersionHistory] Failed to load versions for "${targetName}" (${resolvedId}): ${message}`,
+          'error'
+        );
+      } finally {
+        if (seq === versionLoadSeqRef.current) {
+          setIsLoadingVersions(false);
+        }
+      }
+    },
+    [activeProjectId, activeProjectName, projects, appendLog]
+  );
+
+  const handleCloseVersionHistory = useCallback(() => {
+    if (versionBusyRef.current) {
+      appendLog('system', '[VersionHistory] Cannot close dialog while a DB operation is running.', 'info');
+      return;
+    }
+    versionLoadSeqRef.current += 1;
+    setIsLoadingVersions(false);
+    setShowVersionModal(false);
+  }, [appendLog]);
+
+  const handleSaveVersion = useCallback(
+    async (label: string, note: string): Promise<boolean> => {
+      if (!versionTargetProject || versionBusyRef.current) return false;
+      versionBusyRef.current = true;
+      setIsVersionBusy(true);
+      setVersionError(null);
+      const target = versionTargetProject;
+      const isTargetActive = target.id === activeProjectId;
+      try {
+        const created = await createProjectVersionOnServer(
+          target.id,
+          isTargetActive
+            ? {
+                label: label || undefined,
+                note: note || undefined,
+                presetId: activePresetIdRef.current,
+                nodes: nodesRef.current,
+                edges: edgesRef.current,
+                pins: pinsRef.current,
+                softwareModules: softwareModulesRef.current,
+                customCode: customCodeRef.current,
+              }
+            : {
+                label: label || undefined,
+                note: note || undefined,
+              }
+        );
+        setProjectVersions((prev) =>
+          [created, ...prev.filter((v) => v.id !== created.id)].sort(
+            (a, b) => b.versionNumber - a.versionNumber
+          )
+        );
+        appendLog(
+          'system',
+          `[VersionHistory] Saved v${created.versionNumber} "${created.label}" (${created.nodeCount} nodes, ${created.edgeCount} links, ${isTargetActive ? 'live canvas' : 'stored DB'}) for "${target.name}".`,
+          'success'
+        );
+        return true;
+      } catch (err) {
+        const message = formatApiErrorMessage(err);
+        setVersionError(message);
+        appendLog(
+          'system',
+          `[VersionHistory] Failed to save version for "${target.name}" (${target.id}): ${message}`,
+          'error'
+        );
+        return false;
+      } finally {
+        versionBusyRef.current = false;
+        setIsVersionBusy(false);
+      }
+    },
+    [versionTargetProject, activeProjectId, appendLog]
+  );
+
+  const handleRestoreVersion = useCallback(
+    async (versionId: string) => {
+      if (!versionTargetProject || versionBusyRef.current) return;
+      versionBusyRef.current = true;
+      setIsVersionBusy(true);
+      setVersionError(null);
+      const target = versionTargetProject;
+      const isTargetActive = target.id === activeProjectId;
+      const targetMeta = projectVersions.find((v) => v.id === versionId);
+      // Capture snapshot BEFORE async call, commit ONLY if server restore succeeds (prevents phantom Undo)
+      const preRestoreSnapshot = isTargetActive
+        ? cloneSnapshot(targetMeta ? `Restore v${targetMeta.versionNumber}` : 'Restore version')
+        : null;
+      try {
+        const restored = await restoreProjectVersionOnServer(target.id, versionId);
+        if (preRestoreSnapshot) {
+          commitHistorySnapshot(preRestoreSnapshot);
+        }
+        applyStoredProject(restored.project, { resetHistory: !isTargetActive });
+        await refreshProjectsListSafe(`Restore v${restored.version.versionNumber}`);
+        versionLoadSeqRef.current += 1;
+        setShowVersionModal(false);
+        appendLog(
+          'system',
+          `[VersionHistory] Restored "${restored.project.name}" to v${restored.version.versionNumber} "${restored.version.label}" (${restored.version.nodeCount} nodes, ${restored.version.edgeCount} links)${isTargetActive ? ' — Undo (Ctrl+Z) available.' : '.'}`,
+          'success'
+        );
+      } catch (err) {
+        const message = formatApiErrorMessage(err);
+        setVersionError(message);
+        appendLog(
+          'system',
+          `[VersionHistory] Failed to restore ${versionId} on "${target.name}" (${target.id}): ${message}`,
+          'error'
+        );
+      } finally {
+        versionBusyRef.current = false;
+        setIsVersionBusy(false);
+      }
+    },
+    [
+      versionTargetProject,
+      activeProjectId,
+      projectVersions,
+      cloneSnapshot,
+      commitHistorySnapshot,
+      applyStoredProject,
+      refreshProjectsListSafe,
+      appendLog,
+    ]
+  );
+
+  const handleDeleteVersion = useCallback(
+    async (versionId: string) => {
+      if (!versionTargetProject || versionBusyRef.current) return;
+      versionBusyRef.current = true;
+      setIsVersionBusy(true);
+      setVersionError(null);
+      const target = versionTargetProject;
+      try {
+        const targetMeta = projectVersions.find((v) => v.id === versionId);
+        await deleteProjectVersionOnServer(target.id, versionId);
+        setProjectVersions((prev) => prev.filter((v) => v.id !== versionId));
+        appendLog(
+          'system',
+          targetMeta
+            ? `[VersionHistory] Deleted v${targetMeta.versionNumber} "${targetMeta.label}" from "${target.name}".`
+            : `[VersionHistory] Deleted version ${versionId} from "${target.name}".`,
+          'info'
+        );
+      } catch (err) {
+        const message = formatApiErrorMessage(err);
+        setVersionError(message);
+        appendLog(
+          'system',
+          `[VersionHistory] Failed to delete ${versionId} on "${target.name}" (${target.id}): ${message}`,
+          'error'
+        );
+      } finally {
+        versionBusyRef.current = false;
+        setIsVersionBusy(false);
+      }
+    },
+    [versionTargetProject, projectVersions, appendLog]
+  );
+
+  const applySnapshot = useCallback((snap: HistorySnapshot) => {
+    nodesRef.current = snap.nodes;
+    edgesRef.current = snap.edges;
+    pinsRef.current = snap.pins;
+    customCodeRef.current = snap.customCode;
+    activePresetIdRef.current = snap.presetId;
+    softwareModulesRef.current = snap.softwareModules;
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setPins(snap.pins);
+    setCustomCode(snap.customCode);
+    setActivePresetId(snap.presetId);
+    setSoftwareModules(snap.softwareModules);
+    setSelectedNodeId((prev) => (prev && snap.nodes.some((n) => n.id === prev) ? prev : null));
+    setSelectedEdgeId((prev) => (prev && snap.edges.some((e) => e.id === prev) ? prev : null));
+  }, []);
+
+  const handleUndo = useCallback(
+    (steps = 1): { ok: boolean; count: number; message: string } => {
+      const currentUndo = undoStackRef.current;
+      if (currentUndo.length === 0) {
+        return { ok: false, count: 0, message: 'Tidak ada riwayat perubahan untuk di-undo.' };
+      }
+      const n = Math.min(Math.max(1, Math.round(steps)), currentUndo.length);
+      const workingUndo = [...currentUndo];
+      const workingRedo = [...redoStackRef.current];
+      let target: HistorySnapshot | null = null;
+      let currentLabel = 'Current state';
+
+      for (let i = 0; i < n; i++) {
+        const popped = workingUndo.pop()!;
+        if (i === 0) {
+          workingRedo.push(cloneSnapshot(popped.label));
+        } else if (target) {
+          workingRedo.push({ ...target, label: popped.label });
+        }
+        currentLabel = popped.label;
+        target = popped;
+      }
+
+      if (!target) {
+        return { ok: false, count: 0, message: 'Tidak ada riwayat perubahan untuk di-undo.' };
+      }
+
+      const trimmedRedo = workingRedo.slice(-MAX_HISTORY_STEPS);
+      undoStackRef.current = workingUndo;
+      redoStackRef.current = trimmedRedo;
+      setUndoStack(workingUndo);
+      setRedoStack(trimmedRedo);
+      applySnapshot(target);
+
+      const msg =
+        n > 1
+          ? `Undo ${n} langkah (kembali sebelum "${currentLabel}").`
+          : `Undo: ${currentLabel}.`;
+      appendLog('system', `[History] ${msg}`, 'info');
+      return { ok: true, count: n, message: msg };
+    },
+    [applySnapshot, appendLog, cloneSnapshot]
+  );
+
+  const handleRedo = useCallback(
+    (steps = 1): { ok: boolean; count: number; message: string } => {
+      const currentRedo = redoStackRef.current;
+      if (currentRedo.length === 0) {
+        return { ok: false, count: 0, message: 'Tidak ada riwayat undo untuk di-redo.' };
+      }
+      const n = Math.min(Math.max(1, Math.round(steps)), currentRedo.length);
+      const workingUndo = [...undoStackRef.current];
+      const workingRedo = [...currentRedo];
+      let target: HistorySnapshot | null = null;
+      let appliedLabel = 'Next state';
+
+      for (let i = 0; i < n; i++) {
+        const popped = workingRedo.pop()!;
+        if (i === 0) {
+          workingUndo.push(cloneSnapshot(popped.label));
+        } else if (target) {
+          workingUndo.push({ ...target, label: popped.label });
+        }
+        appliedLabel = popped.label;
+        target = popped;
+      }
+
+      if (!target) {
+        return { ok: false, count: 0, message: 'Tidak ada riwayat undo untuk di-redo.' };
+      }
+
+      const trimmedUndo = workingUndo.slice(-MAX_HISTORY_STEPS);
+      undoStackRef.current = trimmedUndo;
+      redoStackRef.current = workingRedo;
+      setUndoStack(trimmedUndo);
+      setRedoStack(workingRedo);
+      applySnapshot(target);
+
+      const msg =
+        n > 1
+          ? `Redo ${n} langkah ("${appliedLabel}").`
+          : `Redo: ${appliedLabel}.`;
+      appendLog('system', `[History] ${msg}`, 'info');
+      return { ok: true, count: n, message: msg };
+    },
+    [applySnapshot, appendLog, cloneSnapshot]
+  );
+
+  // Global Keyboard Shortcuts: Ctrl/Cmd+Z (Undo), Ctrl+Y or Ctrl/Cmd+Shift+Z (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('.cm-editor') ||
+          target.closest('[data-code-editor="true"]')
+        ) {
+          return;
+        }
+      }
+      const isMod = e.metaKey || e.ctrlKey;
+      if (!isMod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo(1);
+        }
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo(1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
   // === Pinout & Flow Graph Mutations ===
   const handleUpdatePin = (
     pinId: string,
@@ -1603,6 +2140,7 @@ export default function App() {
     category: PinCategory,
     peripheralGroup?: Stm32PinConfig['peripheralGroup']
   ) => {
+    pushHistorySnapshot(`Configure pin ${pinId} -> ${activeFunction}`);
     setPins((prev) =>
       prev.map((p) =>
         p.id === pinId
@@ -1621,6 +2159,7 @@ export default function App() {
   };
 
   const handleAddNode = (template: NodeTemplate, x?: number, y?: number) => {
+    pushHistorySnapshot(`Add ${template.title}`);
     const id = `node_${template.type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const newNode: FlowNode = {
       id,
@@ -1646,11 +2185,72 @@ export default function App() {
     setSelectedNodeId(id);
   };
 
-  const handleMoveNode = useCallback((nodeId: string, x: number, y: number) => {
-    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)));
-  }, []);
+  const handleAddNodeAndConnect = (
+    template: NodeTemplate,
+    x: number,
+    y: number,
+    sourceNodeId: string,
+    sourcePortId: string,
+    targetPortId: string
+  ) => {
+    const srcNode = nodes.find((n) => n.id === sourceNodeId);
+    const srcPort = srcNode?.outputs.find((p) => p.id === sourcePortId);
+    const tgtPort = template.inputs.find((p) => p.id === targetPortId);
+    if (!srcPort || !tgtPort || !isPortTypeCompatible(srcPort.dataType, tgtPort.dataType)) {
+      return;
+    }
+
+    pushHistorySnapshot(`Add & connect ${template.title}`);
+    const id = `node_${template.type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const newNode: FlowNode = {
+      id,
+      type: template.type,
+      title: template.title,
+      subtitle: template.subtitle,
+      category: template.category,
+      theme: template.theme,
+      x,
+      y,
+      width: template.width,
+      inputs: template.inputs,
+      outputs: template.outputs,
+      params: { ...template.defaultParams },
+      hasPreview: template.hasPreview,
+      previewEnabled: true,
+      previewStage: template.previewStage,
+      boundPins: template.boundPins,
+      peripheralResource: template.peripheralResource,
+    };
+    const newEdge: FlowEdge = {
+      id: `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      sourceNodeId,
+      sourcePortId,
+      targetNodeId: id,
+      targetPortId,
+    };
+    setNodes((prev) => [...prev, newNode]);
+    setEdges((prev) => [...prev, newEdge]);
+    setCustomCode(null);
+    setSelectedNodeId(id);
+  };
+
+  const handleMoveNode = useCallback(
+    (nodeId: string, x: number, y: number) => {
+      const now = Date.now();
+      if (now - lastMoveSnapshotAtRef.current > 450) {
+        const moved = nodesRef.current.find((n) => n.id === nodeId);
+        pushHistorySnapshot(`Move ${moved?.title ?? nodeId}`);
+      }
+      lastMoveSnapshotAtRef.current = now;
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)));
+    },
+    [pushHistorySnapshot]
+  );
 
   const handleUpdateNodeParam = (nodeId: string, key: string, value: string | number | boolean) => {
+    const target = nodesRef.current.find((n) => n.id === nodeId);
+    if (!target || target.params[key] === value) return;
+    pushHistorySnapshot(`Update ${target.title}.${key}`);
     setNodes((prev) =>
       prev.map((n) => {
         if (n.id !== nodeId) return n;
@@ -1669,6 +2269,7 @@ export default function App() {
 
   const handleApplyMappedCodeEdits = (edits: MappedBlockParamEdit[]) => {
     if (edits.length === 0) return;
+    pushHistorySnapshot(`Sync ${edits.length} code edit(s)`);
     setNodes((prev) =>
       prev.map((n) => {
         const nodeEdits = edits.filter((e) => e.nodeId === n.id);
@@ -1704,6 +2305,9 @@ export default function App() {
   };
 
   const handleDeleteNode = (nodeId: string) => {
+    const target = nodesRef.current.find((n) => n.id === nodeId);
+    if (!target) return;
+    pushHistorySnapshot(`Delete ${target.title}`);
     setNodes((prev) => prev.filter((n) => n.id !== nodeId));
     setEdges((prev) => prev.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId));
     setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
@@ -1717,32 +2321,109 @@ export default function App() {
     targetPortId: string
   ) => {
     if (sourceNodeId === targetNodeId) return;
-    setEdges((prev) => {
-      const exists = prev.some(
-        (e) =>
-          e.sourceNodeId === sourceNodeId &&
-          e.sourcePortId === sourcePortId &&
-          e.targetNodeId === targetNodeId &&
-          e.targetPortId === targetPortId
-      );
-      if (exists) return prev;
-      return [
-        ...prev,
-        {
-          id: `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          sourceNodeId,
-          sourcePortId,
-          targetNodeId,
-          targetPortId,
-        },
-      ];
-    });
+    const srcNode = nodes.find((n) => n.id === sourceNodeId);
+    const tgtNode = nodes.find((n) => n.id === targetNodeId);
+    const srcPort = srcNode?.outputs.find((p) => p.id === sourcePortId);
+    const tgtPort = tgtNode?.inputs.find((p) => p.id === targetPortId);
+    if (!srcPort || !tgtPort || !isPortTypeCompatible(srcPort.dataType, tgtPort.dataType)) {
+      return;
+    }
+    const alreadyExists = edgesRef.current.some(
+      (e) =>
+        e.sourceNodeId === sourceNodeId &&
+        e.sourcePortId === sourcePortId &&
+        e.targetNodeId === targetNodeId &&
+        e.targetPortId === targetPortId
+    );
+    if (alreadyExists) return;
+    pushHistorySnapshot(`Connect ${srcNode?.title ?? sourceNodeId} -> ${tgtNode?.title ?? targetNodeId}`);
+    setEdges((prev) => [
+      ...prev,
+      {
+        id: `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        sourceNodeId,
+        sourcePortId,
+        targetNodeId,
+        targetPortId,
+      },
+    ]);
     setCustomCode(null);
   };
 
   const handleDeleteEdge = (edgeId: string) => {
+    if (!edgesRef.current.some((e) => e.id === edgeId)) return;
+    pushHistorySnapshot('Disconnect wire');
     setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    setSelectedEdgeId((prev) => (prev === edgeId ? null : prev));
     setCustomCode(null);
+  };
+
+  const handleUpdateEdge = (
+    edgeId: string,
+    nextSourcePortId: string,
+    nextTargetPortId: string
+  ) => {
+    const existing = edgesRef.current.find((e) => e.id === edgeId);
+    if (!existing) {
+      appendLog('system', `[Wire] Rewire ignored: edge ${edgeId} no longer exists.`, 'error');
+      return;
+    }
+    if (
+      existing.sourcePortId === nextSourcePortId &&
+      existing.targetPortId === nextTargetPortId
+    ) {
+      return;
+    }
+    const srcNode = nodesRef.current.find((n) => n.id === existing.sourceNodeId);
+    const tgtNode = nodesRef.current.find((n) => n.id === existing.targetNodeId);
+    const srcPort = srcNode?.outputs.find((p) => p.id === nextSourcePortId);
+    const tgtPort = tgtNode?.inputs.find((p) => p.id === nextTargetPortId);
+    if (!srcPort || !tgtPort) {
+      appendLog(
+        'system',
+        `[Wire] Rewire rejected: port not found (${existing.sourceNodeId}.${nextSourcePortId} -> ${existing.targetNodeId}.${nextTargetPortId}).`,
+        'error'
+      );
+      return;
+    }
+    if (!isPortTypeCompatible(srcPort.dataType, tgtPort.dataType)) {
+      appendLog(
+        'system',
+        `[Wire] Rewire rejected: incompatible port types (${srcPort.dataType} -> ${tgtPort.dataType}).`,
+        'error'
+      );
+      return;
+    }
+    const duplicate = edgesRef.current.some(
+      (e) =>
+        e.id !== edgeId &&
+        e.sourceNodeId === existing.sourceNodeId &&
+        e.sourcePortId === nextSourcePortId &&
+        e.targetNodeId === existing.targetNodeId &&
+        e.targetPortId === nextTargetPortId
+    );
+    if (duplicate) {
+      appendLog(
+        'system',
+        `[Wire] Rewire rejected: duplicate connection ${srcNode?.title ?? existing.sourceNodeId}.${srcPort.label} -> ${tgtNode?.title ?? existing.targetNodeId}.${tgtPort.label} already exists.`,
+        'info'
+      );
+      return;
+    }
+    pushHistorySnapshot(`Rewire ${srcNode?.title ?? existing.sourceNodeId}.${srcPort.label} -> ${tgtNode?.title ?? existing.targetNodeId}.${tgtPort.label}`);
+    setEdges((prev) =>
+      prev.map((e) =>
+        e.id === edgeId
+          ? { ...e, sourcePortId: nextSourcePortId, targetPortId: nextTargetPortId }
+          : e
+      )
+    );
+    setCustomCode(null);
+    appendLog(
+      'system',
+      `[Wire] Rewired ${srcNode?.title ?? existing.sourceNodeId}.${srcPort.label} -> ${tgtNode?.title ?? existing.targetNodeId}.${tgtPort.label}.`,
+      'info'
+    );
   };
 
   // === Real STM32H743 Binary .tflite + labels.txt Flash Deployment ===
@@ -1794,7 +2475,7 @@ export default function App() {
         appendLog(
           'system',
           `Deployed ${modelPath} (${resModel.bytesWritten} B) and ${labelsPath} (${resLabels.bytesWritten} B) to WeAct STM32H743 ${dirProbe.hasSd ? 'MicroSD (/sd)' : 'internal flash'}.`,
-          'info'
+          'success'
         );
       } catch (err) {
         appendLog('system', `TFLite hardware deploy failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -1854,6 +2535,7 @@ export default function App() {
       );
 
       if (existingAiNode && tpl) {
+        pushHistorySnapshot(`Sync ML model (${artifact.filename})`);
         setNodes((prev) =>
           prev.map((n) => {
             if (n.id === existingAiNode.id) {
@@ -1917,6 +2599,7 @@ export default function App() {
           boundPins: tpl.boundPins,
           peripheralResource: tpl.peripheralResource,
         };
+        pushHistorySnapshot(`Add ML model (${artifact.filename})`);
         setNodes((prev) => [
           ...prev.map((n) =>
             n.type === 'camera_input'
@@ -1958,7 +2641,7 @@ export default function App() {
         'info'
       );
     },
-    [nodes, appendLog]
+    [nodes, appendLog, pushHistorySnapshot]
   );
 
   // === Live Studio Context & Real Action Executor for AI Pipeline Assistant ===
@@ -1979,6 +2662,14 @@ export default function App() {
         pinLiveValues,
         logs,
         latestReplLine,
+        undoStack: {
+          canUndo: undoStack.length > 0,
+          canRedo: redoStack.length > 0,
+          undoCount: undoStack.length,
+          redoCount: redoStack.length,
+          lastUndoLabel: undoStack[undoStack.length - 1]?.label,
+          lastRedoLabel: redoStack[redoStack.length - 1]?.label,
+        },
       }),
     [
       viewMode,
@@ -1995,11 +2686,14 @@ export default function App() {
       pinLiveValues,
       logs,
       latestReplLine,
+      undoStack,
+      redoStack,
     ]
   );
 
   const handleLoadPreset = useCallback(
     (preset: ProjectPreset) => {
+      pushHistorySnapshot(`Load Preset #${String(preset.number).padStart(2, '0')} ${preset.name}`);
       const { nodes: nextNodes, edges: nextEdges } = materializeProjectPreset(preset);
       setNodes(nextNodes);
       setEdges(nextEdges);
@@ -2015,7 +2709,7 @@ export default function App() {
         'info'
       );
     },
-    [viewMode, appendLog]
+    [viewMode, appendLog, pushHistorySnapshot]
   );
 
   const handleToggleAiPanel = useCallback(() => {
@@ -2041,6 +2735,7 @@ export default function App() {
           if (built.nodes.length === 0) {
             return { ok: false, message: 'Tidak ada blok OpenMV valid yang dihasilkan.' };
           }
+          pushHistorySnapshot(`AI: ${action.title}`);
           setNodes(built.nodes);
           setEdges(built.edges);
           setCustomCode(null);
@@ -2057,12 +2752,18 @@ export default function App() {
 
         case 'add_nodes_and_edges': {
           const built = materializeAiFlowGraph(action.nodes, action.edges, nodes, edges, 'append');
+          if (built.addedNodeCount === 0 && built.addedEdgeCount === 0) {
+            const warnSummary = built.skippedWarnings.length > 0 ? ` (${built.skippedWarnings.join('; ')})` : '';
+            return { ok: false, message: `Tidak ada node/link valid yang ditambahkan${warnSummary}.` };
+          }
+          pushHistorySnapshot(`AI: ${action.title}`);
           setNodes(built.nodes);
           setEdges(built.edges);
           setCustomCode(null);
           setFitRequestVersion((v) => v + 1);
           if (viewMode === 'train') setViewMode('graph');
-          const msg = `Added ${built.addedNodeCount} node(s) & ${built.addedEdgeCount} link(s) to canvas.`;
+          const warnSummary = built.skippedWarnings.length > 0 ? ` (${built.skippedWarnings.join('; ')})` : '';
+          const msg = `Added ${built.addedNodeCount} node(s) & ${built.addedEdgeCount} link(s) to canvas.${warnSummary}`;
           appendLog('system', `[AI Assistant] ${msg}`, 'info');
           return { ok: true, message: msg };
         }
@@ -2072,6 +2773,7 @@ export default function App() {
           if (!target) {
             return { ok: false, message: `Node ID "${action.nodeId}" tidak ditemukan pada canvas saat ini.` };
           }
+          pushHistorySnapshot(`AI: Update ${target.title}`);
           setNodes((prev) =>
             prev.map((n) => {
               if (n.id !== action.nodeId) return n;
@@ -2104,6 +2806,7 @@ export default function App() {
           if (existingCount === 0) {
             return { ok: false, message: `Node ID (${action.nodeIds.join(', ')}) tidak ditemukan.` };
           }
+          pushHistorySnapshot(`AI: Remove ${existingCount} node(s)`);
           setNodes((prev) => prev.filter((n) => !idSet.has(n.id)));
           setEdges((prev) =>
             prev.filter((e) => !idSet.has(e.sourceNodeId) && !idSet.has(e.targetNodeId))
@@ -2121,6 +2824,16 @@ export default function App() {
           }
           handleUpdatePin(action.pinId, action.activeFunction, action.category);
           return { ok: true, message: `Configured pin ${action.pinId} -> ${action.activeFunction}` };
+        }
+
+        case 'undo': {
+          const res = handleUndo(action.steps ?? 1);
+          return { ok: res.ok, message: res.message };
+        }
+
+        case 'redo': {
+          const res = handleRedo(action.steps ?? 1);
+          return { ok: res.ok, message: res.message };
         }
 
         case 'read_serial_snapshot': {
@@ -2213,7 +2926,7 @@ export default function App() {
                   ? ' & running live.'
                   : ' (script exited — cek Serial Monitor).'
             }`;
-            appendLog('system', `[AI Assistant] ${msg}`, res.resetTriggered || res.scriptRunning ? 'info' : 'error');
+            appendLog('system', `[AI Assistant] ${msg}`, res.resetTriggered || res.scriptRunning ? 'success' : 'error');
             if (res.startupOutput) {
               appendLog(
                 'serial',
@@ -2352,6 +3065,9 @@ export default function App() {
       activeCode,
       codeValidation,
       appendLog,
+      pushHistorySnapshot,
+      handleUndo,
+      handleRedo,
     ]
   );
 
@@ -2370,6 +3086,7 @@ export default function App() {
         onImportJson={handleImportJson}
         onExportPython={handleExportPython}
         onResetWorkspace={() => {
+          pushHistorySnapshot('Reset workspace');
           setNodes(INITIAL_FLOW_NODES);
           setEdges(INITIAL_FLOW_EDGES);
           setPins(INITIAL_STM32H743_PINS);
@@ -2380,8 +3097,6 @@ export default function App() {
         onStopScript={handleStopScript}
         onSysResetBoard={handleSysResetBoard}
         isScriptRunning={deviceInfo.scriptRunning}
-        fbEnabled={fbEnabled}
-        onToggleFbEnabled={handleToggleFbEnabled}
         connectionMode={connectionMode}
         deviceInfo={deviceInfo}
         onConnectOpenMV={handleConnectOpenMV}
@@ -2398,7 +3113,16 @@ export default function App() {
         projectCount={projects.length}
         isSavingProject={isSavingProject}
         onOpenProjects={() => setShowProjectsModal(true)}
+        onOpenVersionHistory={() => void handleOpenVersionHistory()}
         onOpenFirmwareFlash={() => setShowFirmwareModal(true)}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        undoCount={undoStack.length}
+        redoCount={redoStack.length}
+        lastUndoLabel={undoStack[undoStack.length - 1]?.label}
+        lastRedoLabel={redoStack[redoStack.length - 1]?.label}
+        onUndo={() => handleUndo(1)}
+        onRedo={() => handleRedo(1)}
       />
 
       {/* Main 3-Column IDE Workspace matching exact mockup geometry */}
@@ -2408,6 +3132,7 @@ export default function App() {
           pins={pins}
           onUpdatePin={handleUpdatePin}
           onResetPins={() => {
+            pushHistorySnapshot('Reset pinout');
             setPins(INITIAL_STM32H743_PINS);
             setCustomCode(null);
           }}
@@ -2470,9 +3195,13 @@ export default function App() {
                 onAddEdge={handleAddEdge}
                 onDeleteEdge={handleDeleteEdge}
                 onDropNewNode={handleAddNode}
+                onAddNodeAndConnect={handleAddNodeAndConnect}
                 selectedNodeId={selectedNodeId}
                 onSelectNode={setSelectedNodeId}
                 onOpenNodeProperties={handleOpenNodeProperties}
+                selectedEdgeId={selectedEdgeId}
+                onSelectEdge={setSelectedEdgeId}
+                onOpenEdgeProperties={handleOpenEdgeProperties}
                 liveFrameCanvas={rawFrameCanvasRef.current}
                 frameVersion={frameVersion}
                 connectionMode={connectionMode}
@@ -2521,6 +3250,10 @@ export default function App() {
               if (nodeId) setSelectedNodeId(nodeId);
             }}
             isConnected={connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl'}
+            connectionMode={connectionMode}
+            onSendInterrupt={() => {
+              void handleSendSerialCommand('ctrl-c', '');
+            }}
           />
         </main>
 
@@ -2530,6 +3263,8 @@ export default function App() {
             activeTab={rightSidebarTab}
             onChangeTab={setRightSidebarTab}
             selectedNode={selectedNode}
+            nodes={nodes}
+            selectedEdge={selectedEdge}
             edges={edges}
             pins={pins}
             pinLiveValues={pinLiveValues}
@@ -2542,7 +3277,12 @@ export default function App() {
             }}
             onDeleteNode={handleDeleteNode}
             onSelectNode={setSelectedNodeId}
+            onSelectEdge={setSelectedEdgeId}
+            onDeleteEdge={handleDeleteEdge}
+            onUpdateEdge={handleUpdateEdge}
             connectionMode={connectionMode}
+            fbEnabled={fbEnabled}
+            onToggleFbEnabled={handleToggleFbEnabled}
             isStreamPaused={isStreamPaused}
             onTogglePause={() => setIsStreamPaused((p) => !p)}
             isRecording={isRecording}
@@ -2578,6 +3318,14 @@ export default function App() {
             studioContext={studioContext}
             onExecuteAction={handleExecuteAiAction}
             onClose={() => setShowAiPanel(false)}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            undoCount={undoStack.length}
+            redoCount={redoStack.length}
+            lastUndoLabel={undoStack[undoStack.length - 1]?.label}
+            lastRedoLabel={redoStack[redoStack.length - 1]?.label}
+            onUndo={() => handleUndo(1)}
+            onRedo={() => handleRedo(1)}
           />
         )}
       </div>
@@ -2602,6 +3350,24 @@ export default function App() {
         onRenameProject={handleRenameProject}
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
+        onOpenVersions={(id) => void handleOpenVersionHistory(id)}
+      />
+
+      {/* SERVER-SIDE SQLITE PROJECT VERSION HISTORY MODAL */}
+      <VersionHistoryModal
+        isOpen={showVersionModal}
+        projectName={versionTargetProject?.name ?? activeProjectName}
+        isActiveProject={Boolean(
+          versionTargetProject && versionTargetProject.id === activeProjectId
+        )}
+        versions={projectVersions}
+        isLoading={isLoadingVersions}
+        isBusy={isVersionBusy}
+        error={versionError}
+        onClose={handleCloseVersionHistory}
+        onSaveVersion={handleSaveVersion}
+        onRestoreVersion={handleRestoreVersion}
+        onDeleteVersion={handleDeleteVersion}
       />
 
       {/* WEACT STM32H743 OPENMV v4.4.1 FIRMWARE FLASHER MODAL (WebUSB DFU) */}

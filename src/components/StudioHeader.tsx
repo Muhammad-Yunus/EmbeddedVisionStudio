@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  FileText,
   Share2,
   Columns2,
   Code2,
@@ -9,9 +8,6 @@ import {
   Square,
   Plug,
   Cpu,
-  Minus,
-  Square as SquareIcon,
-  X,
   PanelRightOpen,
   Usb,
   Terminal,
@@ -27,6 +23,9 @@ import {
   ChevronDown,
   FolderOpen,
   HardDriveDownload,
+  Undo2,
+  Redo2,
+  History,
 } from 'lucide-react';
 import { ConnectionMode, DeviceInfo } from '../types/studio';
 import { PROJECT_PRESETS } from '../data/projectPresets';
@@ -49,8 +48,6 @@ interface StudioHeaderProps {
   onStopScript: () => void;
   onSysResetBoard: () => void;
   isScriptRunning: boolean;
-  fbEnabled: boolean;
-  onToggleFbEnabled: (enabled: boolean) => void;
   connectionMode: ConnectionMode;
   deviceInfo: DeviceInfo;
   onConnectOpenMV: () => void;
@@ -67,7 +64,16 @@ interface StudioHeaderProps {
   projectCount: number;
   isSavingProject: boolean;
   onOpenProjects: () => void;
+  onOpenVersionHistory?: () => void;
   onOpenFirmwareFlash: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoCount?: number;
+  redoCount?: number;
+  lastUndoLabel?: string;
+  lastRedoLabel?: string;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = ({
@@ -86,8 +92,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   onStopScript,
   onSysResetBoard,
   isScriptRunning,
-  fbEnabled,
-  onToggleFbEnabled,
   connectionMode,
   deviceInfo,
   onConnectOpenMV,
@@ -104,7 +108,16 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   projectCount,
   isSavingProject,
   onOpenProjects,
+  onOpenVersionHistory,
   onOpenFirmwareFlash,
+  canUndo = false,
+  canRedo = false,
+  undoCount = 0,
+  redoCount = 0,
+  lastUndoLabel,
+  lastRedoLabel,
+  onUndo,
+  onRedo,
 }) => {
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'board' | 'tools' | 'help' | 'connect' | 'deploy' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -124,14 +137,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   const isHardwareConnected =
     connectionMode === 'openmv-vcp' || connectionMode === 'micropython-repl';
 
-  const toggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
-  };
-
   return (
     <header
       ref={headerRef}
@@ -150,60 +155,15 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         }}
       />
 
-      {/* Top Desktop Title Strip matching mockup exactly */}
-      <div className="h-[26px] px-3.5 flex items-center justify-between text-[#232014]">
-        <div className="flex items-center gap-2">
-          <Cpu className="w-3.5 h-3.5 text-[#302A12]" />
-          <span className="text-[11.5px] font-medium tracking-[-0.01em] whitespace-nowrap">
-            Embedded Vision Studio
-          </span>
-        </div>
-
-        <div className="flex items-center gap-4 text-[#2C2716]">
-          {!showRightPanel && (
-            <button
-              type="button"
-              onClick={onShowRightPanel}
-              title="Show USB Debug Video Stream Panel"
-              className="px-1.5 py-0.5 rounded hover:bg-black/10 text-[10.5px] font-medium inline-flex items-center gap-1"
-            >
-              <PanelRightOpen className="w-3 h-3" />
-              <span>Video Stream</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onToggleRightPanel}
-            title="Toggle Video Stream Sidebar"
-            className="p-0.5 rounded hover:bg-black/10 transition-colors"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            title="Toggle Fullscreen"
-            className="p-0.5 rounded hover:bg-black/10 transition-colors"
-          >
-            <SquareIcon className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={isConnected ? onDisconnect : onToggleRightPanel}
-            title={isConnected ? 'Disconnect USB Device' : 'Hide Video Stream Panel'}
-            className="p-0.5 rounded hover:bg-black/10 transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Toolbar Row matching exact spacing & proportions of mockup */}
-      <div className="h-[48px] px-3.5 flex items-center justify-between gap-4 relative">
-        {/* Left: IDE Menu Bar */}
-        <nav className="flex items-center gap-1.5 text-[13px] font-medium text-[#1D1B14]">
-          <div className="p-1 text-[#2E2916] mr-1">
-            <FileText className="w-4 h-4 stroke-[1.75]" />
+      {/* Single-Row IDE Title + Menu Bar + Actions */}
+      <div className="h-[48px] px-3.5 flex items-center justify-between gap-3 relative">
+        {/* Left: App Title + IDE Menu Bar */}
+        <nav className="flex items-center gap-1.5 text-[13px] font-medium text-[#1D1B14] min-w-0">
+          <div className="flex items-center gap-1.5 pr-2.5 mr-1 border-r border-[#C9A424]/60 shrink-0">
+            <Cpu className="w-[18px] h-[18px] text-[#302A12] shrink-0" />
+            <span className="text-[14px] leading-none font-semibold tracking-[-0.01em] text-[#232014] whitespace-nowrap">
+              Embedded Vision Studio
+            </span>
           </div>
 
           {/* File Menu */}
@@ -253,6 +213,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   <Save className="w-3.5 h-3.5 text-[#5F6672]" />
                   <span>Save Project to Server DB</span>
                 </button>
+                {onOpenVersionHistory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenVersionHistory();
+                      setOpenMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] flex items-center gap-2 font-medium text-[#1F2328]"
+                  >
+                    <History className="w-3.5 h-3.5 text-[#C99616]" />
+                    <span>Version History...</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -314,7 +287,38 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               Edit
             </button>
             {openMenu === 'edit' && (
-              <div className="absolute left-0 top-full mt-1 w-48 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+              <div className="absolute left-0 top-full mt-1 w-56 bg-white border border-[#DCD6C8] rounded-lg shadow-lg py-1 text-[12px] z-50">
+                <button
+                  type="button"
+                  disabled={!canUndo || !onUndo}
+                  onClick={() => {
+                    onUndo?.();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] disabled:opacity-45 disabled:hover:bg-transparent flex items-center justify-between gap-2 text-[#1F2328]"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Undo2 className="w-3.5 h-3.5 text-[#5F6672] shrink-0" />
+                    <span className="truncate">Undo{lastUndoLabel ? `: ${lastUndoLabel}` : ''}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-[#6B7280] shrink-0">Ctrl+Z</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canRedo || !onRedo}
+                  onClick={() => {
+                    onRedo?.();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#FEF6D0] disabled:opacity-45 disabled:hover:bg-transparent flex items-center justify-between gap-2 text-[#1F2328]"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Redo2 className="w-3.5 h-3.5 text-[#5F6672] shrink-0" />
+                    <span className="truncate">Redo{lastRedoLabel ? `: ${lastRedoLabel}` : ''}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-[#6B7280] shrink-0">Ctrl+Y</span>
+                </button>
+                <div className="my-1 border-t border-[#ECE7DC]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -527,7 +531,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </div>
         </nav>
 
-        {/* Center: Exact Segmented Pill Switcher (Node Graph | Split | Code) */}
+        {/* Center: Exact Segmented Pill Switcher (Node | Split | Code) */}
         <div className="flex items-center p-[3px] rounded-full bg-[#FEF6D0] border border-[#E2C24D]">
           <button
             type="button"
@@ -539,7 +543,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             }`}
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span>Node Graph</span>
+            <span>Node</span>
           </button>
 
           <button
@@ -582,8 +586,40 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </button>
         </div>
 
-        {/* Right: Active Project, Presets, Save, Deploy, Run/Stop, Framebuffer Checkbox, Connect */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Right: Undo/Redo, Active Project, Presets, Save, Deploy, Run/Stop, Framebuffer Checkbox, Connect */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex items-center rounded-lg bg-[#FFF9DB] border border-[#D4B648] overflow-hidden shrink-0">
+            <button
+              type="button"
+              onClick={() => onUndo?.()}
+              disabled={!canUndo || !onUndo}
+              title={
+                canUndo
+                  ? `Undo (${undoCount}) — ${lastUndoLabel ?? 'Last change'} (Ctrl+Z)`
+                  : 'Undo (Ctrl+Z)'
+              }
+              aria-label="Undo"
+              className="h-[30px] w-[30px] inline-flex items-center justify-center text-[#2B2614] hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <span className="w-px h-4 bg-[#D4B648]/70" />
+            <button
+              type="button"
+              onClick={() => onRedo?.()}
+              disabled={!canRedo || !onRedo}
+              title={
+                canRedo
+                  ? `Redo (${redoCount}) — ${lastRedoLabel ?? 'Next change'} (Ctrl+Y / Ctrl+Shift+Z)`
+                  : 'Redo (Ctrl+Y / Ctrl+Shift+Z)'
+              }
+              aria-label="Redo"
+              className="h-[30px] w-[30px] inline-flex items-center justify-center text-[#2B2614] hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onOpenProjects}
@@ -599,27 +635,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
           <button
             type="button"
-            onClick={onOpenPresets}
-            title={`Browse ${PROJECT_PRESETS.length} OpenMV v4.4.1 Preset Projects (56/56 Blocks)`}
-            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Layers className="w-3.5 h-3.5 text-[#9A6F00]" />
-            <span>Presets</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isSavingProject}
-            onClick={onSaveProject}
-            title="Save active project to server SQLite database"
-            className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white disabled:opacity-60 border border-[#D4B648] text-[#1F2328] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5 text-[#3B3522]" />
-            <span>{isSavingProject ? 'Saving...' : 'Save'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={onToggleAiPanel}
             title="Toggle AI Pipeline & Hardware Assistant (OpenMV Knowledge Graph + Serial/Flash)"
             className={`h-[32px] px-3 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
@@ -629,8 +644,20 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             }`}
           >
             <Sparkles className={`w-3.5 h-3.5 ${showAiPanel ? 'text-[#F3CC38]' : 'text-[#9A6F00]'}`} />
-            <span>AI Assistant</span>
+            <span>AI</span>
           </button>
+
+          {!showRightPanel && (
+            <button
+              type="button"
+              onClick={onShowRightPanel}
+              title="Show USB Debug Video Stream Panel"
+              className="h-[32px] px-2.5 rounded-lg bg-[#FFF9DB] hover:bg-white border border-[#D4B648] text-[#1F2328] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5 text-[#9A6F00]" />
+              <span>Video</span>
+            </button>
+          )}
 
           <div className="relative inline-flex items-center">
             <button
@@ -653,85 +680,75 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               type="button"
               onClick={() => setOpenMenu(openMenu === 'deploy' ? null : 'deploy')}
               disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
-              title={
-                hasCodeErrors
-                  ? 'Deploy diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
-                  : isHardwareConnected
-                    ? 'Deploy options (Live Run vs Software Reset Standalone)'
-                    : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
-              }
-              className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
-            {openMenu === 'deploy' && isHardwareConnected && !hasCodeErrors && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[11.5px] z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDeployMainPy(false);
-                    setOpenMenu(null);
-                  }}
-                  className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328]"
+                  title={
+                    hasCodeErrors
+                      ? 'Deploy diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
+                      : isHardwareConnected
+                        ? 'Deploy options (Live Run, Software Reset, or Deploy to RAM)'
+                        : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL to deploy'
+                  }
+                  className="h-[32px] px-1.5 rounded-r-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 disabled:cursor-not-allowed text-[#F3CC38] border-l border-white/15 inline-flex items-center justify-center transition-colors"
                 >
-                  <div className="font-semibold">Deploy main.py &amp; Run Live</div>
-                  <div className="text-[10px] text-[#6B7280]">
-                    Write + CRC32 verify + os.sync() + keep USB stream active
-                  </div>
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDeployMainPy(true);
-                    setOpenMenu(null);
-                  }}
-                  className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328] border-t border-[#ECE7DC]"
-                >
-                  <div className="font-semibold">Deploy main.py &amp; Software Reset</div>
-                  <div className="text-[10px] text-[#6B7280]">
-                    Write + verify + USBDBG_SYS_RESET (boots standalone)
+                {openMenu === 'deploy' && isHardwareConnected && !hasCodeErrors && (
+                  <div className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-[#DCD6C8] rounded-xl shadow-xl py-1.5 text-[11.5px] z-50">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeployMainPy(false);
+                        setOpenMenu(null);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328]"
+                    >
+                      <div className="font-semibold">Deploy main.py &amp; Run Live</div>
+                      <div className="text-[10px] text-[#6B7280]">
+                        Write + CRC32 verify + os.sync() + keep USB stream active
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeployMainPy(true);
+                        setOpenMenu(null);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328] border-t border-[#ECE7DC]"
+                    >
+                      <div className="font-semibold">Deploy main.py &amp; Software Reset</div>
+                      <div className="text-[10px] text-[#6B7280]">
+                        Write + verify + USBDBG_SYS_RESET (boots standalone)
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRunScript();
+                        setOpenMenu(null);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-[#FEF6D0] text-[#1F2328] border-t border-[#ECE7DC]"
+                    >
+                      <div className="font-semibold inline-flex items-center gap-1.5">
+                        <Play className="w-3 h-3 text-[#9A6F00] stroke-[2]" />
+                        <span>Deploy to RAM</span>
+                      </div>
+                      <div className="text-[10px] text-[#6B7280]">
+                        Run temporarily in RAM (does not overwrite main.py)
+                      </div>
+                    </button>
                   </div>
-                </button>
+                )}
               </div>
-            )}
-          </div>
 
-          {isScriptRunning && isHardwareConnected ? (
-            <button
-              type="button"
-              onClick={onStopScript}
-              className="h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Square className="w-3 h-3 fill-current" />
-              <span>Stop</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onRunScript}
-              disabled={!isHardwareConnected || isDeploying || hasCodeErrors}
-              title={
-                hasCodeErrors
-                  ? 'Run diblokir: custom code tidak disupport (Resync 1:1 di Code Editor)'
-                  : isHardwareConnected
-                    ? 'Run generated MicroPython script on connected STM32H743'
-                    : 'Connect STM32H743 via OpenMV USB VCP or MicroPython REPL first'
-              }
-              className="h-[32px] px-2 rounded-lg hover:bg-black/10 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-[#1F2328] text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5 stroke-[1.8]" />
-              <span>Run</span>
-            </button>
-          )}
-
-          {/* Crisp white rounded square checkbox matching mockup */}
-          <input
-            type="checkbox"
-            checked={fbEnabled}
-            onChange={(e) => onToggleFbEnabled(e.target.checked)}
-            title="Enable Live USB Framebuffer Streaming (USBDBG_FB_ENABLE)"
-            className="w-[15px] h-[15px] rounded-[3px] border border-[#C6A739] bg-white accent-[#2B2B2E] cursor-pointer"
-          />
+              {isScriptRunning && isHardwareConnected && (
+                <button
+                  type="button"
+                  onClick={onStopScript}
+                  className="h-[32px] px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>Stop</span>
+                </button>
+              )}
 
           {/* Connect Hardware Button + Dropdown matching exact 2-line mockup lockup */}
           <div className="relative">

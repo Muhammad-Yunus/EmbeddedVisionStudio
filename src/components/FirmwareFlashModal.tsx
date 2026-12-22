@@ -34,7 +34,7 @@ interface FirmwareFlashModalProps {
   connectionMode: ConnectionMode;
   onClose: () => void;
   onEnterBootloaderFromSerial: () => Promise<void>;
-  onLog: (channel: 'system' | 'serial', text: string, direction?: 'rx' | 'tx' | 'info' | 'error') => void;
+  onLog: (channel: 'system' | 'serial', text: string, direction?: 'rx' | 'tx' | 'info' | 'success' | 'error') => void;
 }
 
 const DEFAULT_GITHUB_BLOB_URL =
@@ -304,7 +304,7 @@ export const FirmwareFlashModal: React.FC<FirmwareFlashModalProps> = ({
           .toString(16)
           .toUpperCase()
           .padStart(8, '0')}, CRC32=${result.crc32Hex}, ${(result.elapsedMs / 1000).toFixed(1)}s).`,
-        'info'
+        'success'
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
