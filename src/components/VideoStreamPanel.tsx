@@ -23,6 +23,7 @@ import {
   Stm32PinConfig,
 } from '../types/studio';
 import { BlockPropertiesPanel } from './BlockPropertiesPanel';
+import { ResizeHandle } from './ResizeHandle';
 
 export type RightSidebarTab = 'stream' | 'properties';
 
@@ -73,6 +74,11 @@ interface VideoStreamPanelProps {
   uvcDevices: MediaDeviceInfo[];
   onRefreshUvcDevices: () => void;
   onClosePanel: () => void;
+  widthPx?: number;
+  onResizeStart?: () => void;
+  onResizeDelta?: (deltaX: number) => void;
+  onResizeEnd?: () => void;
+  onToggleWideWidth?: () => void;
 }
 
 const ChannelHistogram: React.FC<{
@@ -161,6 +167,11 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
   uvcDevices,
   onRefreshUvcDevices,
   onClosePanel,
+  widthPx = 356,
+  onResizeStart,
+  onResizeDelta,
+  onResizeEnd,
+  onToggleWideWidth,
 }) => {
   const [videoZoom, setVideoZoom] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
@@ -187,7 +198,21 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
   };
 
   return (
-    <aside className="w-[356px] shrink-0 h-full bg-[#FBF9F1] border-l border-[#E7E2D6] flex flex-col select-none overflow-hidden">
+    <aside
+      style={{ width: `${Math.round(widthPx)}px` }}
+      className="relative shrink-0 h-full bg-[#FBF9F1] border-l border-[#E7E2D6] flex flex-col select-none overflow-hidden"
+    >
+      {onResizeDelta && (
+        <ResizeHandle
+          direction="vertical"
+          label="Resize right panel"
+          onDragStart={onResizeStart}
+          onDragDelta={onResizeDelta}
+          onDragEnd={onResizeEnd}
+          onDoubleClick={onToggleWideWidth}
+          className="absolute top-0 bottom-0 left-0"
+        />
+      )}
       {/* Docked Right-Sidebar Tab Header: Tab 1 Video Stream | Tab 2 Block Properties */}
       <div className="px-2.5 pt-2.5 pb-2 border-b border-[#E7E2D6] bg-[#F6F3E9] flex items-center justify-between gap-1.5 shrink-0">
         <div className="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAE5D7]">

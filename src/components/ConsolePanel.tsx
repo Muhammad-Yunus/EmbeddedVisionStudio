@@ -6,7 +6,10 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
+import { ResizeHandle } from './ResizeHandle';
 import { GraphProblem, LogEntry } from '../types/studio';
 
 interface ConsolePanelProps {
@@ -20,6 +23,15 @@ interface ConsolePanelProps {
   isConnected: boolean;
   connectionMode?: 'disconnected' | 'openmv-vcp' | 'micropython-repl' | 'uvc-camera';
   onSendInterrupt?: () => void;
+  heightPx?: number;
+  isCollapsed?: boolean;
+  isMaximized?: boolean;
+  onToggleCollapse?: () => void;
+  onToggleMaximize?: () => void;
+  onExpandFromTab?: () => void;
+  onResizeStart?: () => void;
+  onResizeDelta?: (deltaY: number) => void;
+  onResizeEnd?: () => void;
 }
 
 export const ConsolePanel: React.FC<ConsolePanelProps> = ({
@@ -33,14 +45,37 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   isConnected,
   connectionMode = 'disconnected',
   onSendInterrupt,
+  heightPx = 238,
+  isCollapsed: controlledCollapsed,
+  isMaximized = false,
+  onToggleCollapse,
+  onToggleMaximize,
+  onExpandFromTab,
+  onResizeStart,
+  onResizeDelta,
+  onResizeEnd,
 }) => {
   const [activeTab, setActiveTab] = useState<'system' | 'serial' | 'problems'>('serial');
   const [autoScroll, setAutoScroll] = useState(true);
-  const [collapsed, setCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
   const [commandInput, setCommandInput] = useState('');
   const [lineEnding, setLineEnding] = useState<'CRLF' | 'LF' | 'CR' | 'NONE'>('CRLF');
   const [isSending, setIsSending] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleTabClick = (tab: 'system' | 'serial' | 'problems') => {
+    setActiveTab(tab);
+    if (collapsed) {
+      if (onExpandFromTab) onExpandFromTab();
+      else setInternalCollapsed(false);
+    }
+  };
+
+  const handleToggleCollapseClick = () => {
+    if (onToggleCollapse) onToggleCollapse();
+    else setInternalCollapsed((c) => !c);
+  };
 
   const visibleLogs = logs.filter((entry) =>
     activeTab === 'system' ? entry.channel === 'system' : entry.channel === 'serial'
@@ -73,20 +108,39 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
   return (
     <section
-      className={`shrink-0 bg-[#FAF9F5] border-t border-[#E5E1D8] flex flex-col transition-all ${
-        collapsed ? 'h-[40px]' : 'h-[238px]'
+      style={
+        collapsed || isMaximized
+          ? undefined
+          : { height: `${Math.round(heightPx)}px` }
+      }
+      className={`bg-[#FAF9F5] border-t border-[#E5E1D8] flex flex-col relative ${
+        isMaximized
+          ? 'flex-1 min-h-0'
+          : collapsed
+            ? 'shrink-0 h-[40px]'
+            : 'shrink-0'
       }`}
     >
+      {/* Top Drag-to-Resize Sash (VS Code style) */}
+      {onResizeDelta && (
+        <ResizeHandle
+          direction="horizontal"
+          label="Resize bottom panel"
+          onDragStart={onResizeStart}
+          onDragDelta={onResizeDelta}
+          onDragEnd={onResizeEnd}
+          onDoubleClick={onToggleMaximize}
+          className="absolute top-0 left-0 right-0"
+        />
+      )}
+
       {/* Top Tab & Controls Bar matching mockup */}
       <div className="h-[40px] px-3 border-b border-[#E8E4DA] flex items-center justify-between gap-3 shrink-0 select-none">
         {/* Left Tabs */}
         <div className="flex items-center gap-4 h-full">
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('system');
-              if (collapsed) setCollapsed(false);
-            }}
+            onClick={() => handleTabClick('system')}
             className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
               activeTab === 'system'
                 ? 'border-[#C99513] text-[#B8860B]'
@@ -99,10 +153,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('serial');
-              if (collapsed) setCollapsed(false);
-            }}
+            onClick={() => handleTabClick('serial')}
             className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
               activeTab === 'serial'
                 ? 'border-[#C99513] text-[#B8860B]'
@@ -115,10 +166,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('problems');
-              if (collapsed) setCollapsed(false);
-            }}
+            onClick={() => handleTabClick('problems')}
             className={`h-full inline-flex items-center gap-1.5 text-[12.5px] font-medium border-b-2 transition-colors whitespace-nowrap ${
               activeTab === 'problems'
                 ? 'border-[#C99513] text-[#B8860B]'
@@ -172,10 +220,29 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             <span className="whitespace-nowrap">Auto-scroll</span>
           </label>
 
+          {onToggleMaximize && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              title={isMaximized ? 'Restore panel size' : 'Maximize panel size'}
+              aria-label={isMaximized ? 'Restore panel size' : 'Maximize panel size'}
+              className={`p-1 rounded hover:bg-[#EDE8DC] transition-colors ${
+                isMaximized ? 'text-[#B8860B] bg-[#FEF6D0]' : 'text-[#5F6672]'
+              }`}
+            >
+              {isMaximized ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={handleToggleCollapseClick}
             title={collapsed ? 'Expand Console' : 'Collapse Console'}
+            aria-label={collapsed ? 'Expand Console' : 'Collapse Console'}
             className="p-1 rounded hover:bg-[#EDE8DC] text-[#5F6672]"
           >
             {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}

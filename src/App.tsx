@@ -100,6 +100,199 @@ export default function App() {
     const q = new URLSearchParams(window.location.search).get('ai');
     return q === '1' || q === 'true';
   });
+
+  // === Resizable & Expandable Docked Panels (VS Code-style) ===
+  const BOTTOM_DOCK_DEFAULT_HEIGHT = 238;
+  const BOTTOM_DOCK_MIN_HEIGHT = 120;
+  const BOTTOM_DOCK_COLLAPSE_SNAP = 92;
+  const BOTTOM_DOCK_HEADER_HEIGHT = 40;
+  const RIGHT_PANEL_DEFAULT_WIDTH = 356;
+  const RIGHT_PANEL_WIDE_WIDTH = 540;
+  const RIGHT_PANEL_MIN_WIDTH = 280;
+  const AI_PANEL_DEFAULT_WIDTH = 380;
+  const AI_PANEL_WIDE_WIDTH = 560;
+  const AI_PANEL_MIN_WIDTH = 300;
+
+  const centerMainRef = useRef<HTMLElement | null>(null);
+  const [bottomDockHeight, setBottomDockHeight] = useState<number>(BOTTOM_DOCK_DEFAULT_HEIGHT);
+  const [isBottomDockCollapsed, setIsBottomDockCollapsed] = useState<boolean>(false);
+  const [isBottomDockMaximized, setIsBottomDockMaximized] = useState<boolean>(false);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(RIGHT_PANEL_DEFAULT_WIDTH);
+  const [aiPanelWidth, setAiPanelWidth] = useState<number>(AI_PANEL_DEFAULT_WIDTH);
+
+  const bottomDockDragStartRef = useRef<{ height: number; wasCollapsed: boolean }>({
+    height: BOTTOM_DOCK_DEFAULT_HEIGHT,
+    wasCollapsed: false,
+  });
+  const lastBottomDockHeightRef = useRef<number>(BOTTOM_DOCK_DEFAULT_HEIGHT);
+  const rightPanelDragStartRef = useRef<number>(RIGHT_PANEL_DEFAULT_WIDTH);
+  const aiPanelDragStartRef = useRef<number>(AI_PANEL_DEFAULT_WIDTH);
+
+  const getMaxBottomDockHeight = useCallback(() => {
+    const containerH = centerMainRef.current?.clientHeight ?? window.innerHeight - 60;
+    return Math.max(BOTTOM_DOCK_MIN_HEIGHT, containerH - 120);
+  }, []);
+
+  const getMaxSidePanelWidth = useCallback(
+    (panel: 'right' | 'ai') => {
+      const otherWidth =
+        panel === 'right'
+          ? showAiPanel
+            ? aiPanelWidth
+            : 0
+          : showRightPanel
+            ? rightPanelWidth
+            : 0;
+      const available = window.innerWidth - 360 - 280 - otherWidth;
+      return Math.max(320, Math.min(780, available));
+    },
+    [showAiPanel, showRightPanel, aiPanelWidth, rightPanelWidth]
+  );
+
+  useEffect(() => {
+    const handleWindowResize = () => {
+      const maxBottom = getMaxBottomDockHeight();
+      setBottomDockHeight((h) => (h > maxBottom ? maxBottom : h));
+      setRightPanelWidth((w) =>
+        Math.min(w, Math.max(RIGHT_PANEL_MIN_WIDTH, getMaxSidePanelWidth('right')))
+      );
+      setAiPanelWidth((w) =>
+        Math.min(w, Math.max(AI_PANEL_MIN_WIDTH, getMaxSidePanelWidth('ai')))
+      );
+    };
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, [getMaxBottomDockHeight, getMaxSidePanelWidth]);
+
+  const handleBottomDockResizeStart = useCallback(() => {
+    const startHeight = isBottomDockMaximized
+      ? (centerMainRef.current?.clientHeight ?? window.innerHeight - 60)
+      : isBottomDockCollapsed
+        ? BOTTOM_DOCK_HEADER_HEIGHT
+        : bottomDockHeight;
+    bottomDockDragStartRef.current = {
+      height: startHeight,
+      wasCollapsed: isBottomDockCollapsed,
+    };
+  }, [isBottomDockMaximized, isBottomDockCollapsed, bottomDockHeight]);
+
+  const handleBottomDockResizeDelta = useCallback(
+    (deltaY: number) => {
+      const start = bottomDockDragStartRef.current;
+      const proposed = start.height - deltaY;
+      if (proposed < BOTTOM_DOCK_COLLAPSE_SNAP) {
+        setIsBottomDockMaximized(false);
+        setIsBottomDockCollapsed(true);
+        return;
+      }
+      const maxH = getMaxBottomDockHeight();
+      const clamped = Math.max(BOTTOM_DOCK_MIN_HEIGHT, Math.min(maxH, proposed));
+      setIsBottomDockCollapsed(false);
+      setIsBottomDockMaximized(false);
+      setBottomDockHeight(clamped);
+      lastBottomDockHeightRef.current = clamped;
+    },
+    [getMaxBottomDockHeight]
+  );
+
+  const handleToggleBottomDockCollapse = useCallback(() => {
+    if (isBottomDockCollapsed) {
+      const restoreH = Math.min(
+        getMaxBottomDockHeight(),
+        Math.max(BOTTOM_DOCK_MIN_HEIGHT, lastBottomDockHeightRef.current)
+      );
+      setBottomDockHeight(restoreH);
+      setIsBottomDockCollapsed(false);
+      return;
+    }
+    if (isBottomDockMaximized) {
+      setIsBottomDockMaximized(false);
+      setIsBottomDockCollapsed(true);
+      return;
+    }
+    lastBottomDockHeightRef.current = bottomDockHeight;
+    setIsBottomDockCollapsed(true);
+  }, [isBottomDockCollapsed, isBottomDockMaximized, bottomDockHeight, getMaxBottomDockHeight]);
+
+  const handleToggleBottomDockMaximize = useCallback(() => {
+    if (isBottomDockMaximized) {
+      const restoreH = Math.min(
+        getMaxBottomDockHeight(),
+        Math.max(BOTTOM_DOCK_MIN_HEIGHT, lastBottomDockHeightRef.current)
+      );
+      setBottomDockHeight(restoreH);
+      setIsBottomDockMaximized(false);
+      setIsBottomDockCollapsed(false);
+      return;
+    }
+    if (!isBottomDockCollapsed) {
+      lastBottomDockHeightRef.current = bottomDockHeight;
+    }
+    setIsBottomDockCollapsed(false);
+    setIsBottomDockMaximized(true);
+  }, [isBottomDockMaximized, isBottomDockCollapsed, bottomDockHeight, getMaxBottomDockHeight]);
+
+  const handleExpandBottomDockFromTab = useCallback(() => {
+    if (isBottomDockCollapsed) {
+      const restoreH = Math.min(
+        getMaxBottomDockHeight(),
+        Math.max(BOTTOM_DOCK_MIN_HEIGHT, lastBottomDockHeightRef.current)
+      );
+      setBottomDockHeight(restoreH);
+      setIsBottomDockCollapsed(false);
+    }
+  }, [isBottomDockCollapsed, getMaxBottomDockHeight]);
+
+  const handleRightPanelResizeStart = useCallback(() => {
+    rightPanelDragStartRef.current = rightPanelWidth;
+  }, [rightPanelWidth]);
+
+  const handleRightPanelResizeDelta = useCallback(
+    (deltaX: number) => {
+      // Dragging left (negative deltaX) expands the right panel
+      const maxW = getMaxSidePanelWidth('right');
+      const nextW = Math.max(
+        RIGHT_PANEL_MIN_WIDTH,
+        Math.min(maxW, rightPanelDragStartRef.current - deltaX)
+      );
+      setRightPanelWidth(nextW);
+    },
+    [getMaxSidePanelWidth]
+  );
+
+  const handleToggleRightPanelWide = useCallback(() => {
+    const maxW = getMaxSidePanelWidth('right');
+    setRightPanelWidth((w) =>
+      w > RIGHT_PANEL_DEFAULT_WIDTH + 20
+        ? RIGHT_PANEL_DEFAULT_WIDTH
+        : Math.min(maxW, RIGHT_PANEL_WIDE_WIDTH)
+    );
+  }, [getMaxSidePanelWidth]);
+
+  const handleAiPanelResizeStart = useCallback(() => {
+    aiPanelDragStartRef.current = aiPanelWidth;
+  }, [aiPanelWidth]);
+
+  const handleAiPanelResizeDelta = useCallback(
+    (deltaX: number) => {
+      const maxW = getMaxSidePanelWidth('ai');
+      const nextW = Math.max(
+        AI_PANEL_MIN_WIDTH,
+        Math.min(maxW, aiPanelDragStartRef.current - deltaX)
+      );
+      setAiPanelWidth(nextW);
+    },
+    [getMaxSidePanelWidth]
+  );
+
+  const handleToggleAiPanelWide = useCallback(() => {
+    const maxW = getMaxSidePanelWidth('ai');
+    setAiPanelWidth((w) =>
+      w > AI_PANEL_DEFAULT_WIDTH + 20
+        ? AI_PANEL_DEFAULT_WIDTH
+        : Math.min(maxW, AI_PANEL_WIDE_WIDTH)
+    );
+  }, [getMaxSidePanelWidth]);
   const [showPresetsModal, setShowPresetsModal] = useState<boolean>(() => {
     const q = new URLSearchParams(window.location.search).get('presets');
     return q === '1' || q === 'true';
@@ -3173,8 +3366,15 @@ export default function App() {
         />
 
         {/* CENTER WORKSPACE: (Node Library + Flow Canvas / Code / Train ML) stacked above Bottom Console */}
-        <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white">
-          <div className="flex-1 min-h-0 flex overflow-hidden">
+        <main ref={centerMainRef} className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-white">
+          <div
+            aria-hidden={isBottomDockMaximized}
+            className={
+              isBottomDockMaximized
+                ? 'h-0 min-h-0 flex-none flex overflow-hidden'
+                : 'flex-1 min-h-0 flex overflow-hidden'
+            }
+          >
             {(viewMode === 'graph' || viewMode === 'split') && (
               <NodeLibrary onAddNode={handleAddNode} />
             )}
@@ -3254,6 +3454,14 @@ export default function App() {
             onSendInterrupt={() => {
               void handleSendSerialCommand('ctrl-c', '');
             }}
+            heightPx={bottomDockHeight}
+            isCollapsed={isBottomDockCollapsed}
+            isMaximized={isBottomDockMaximized}
+            onToggleCollapse={handleToggleBottomDockCollapse}
+            onToggleMaximize={handleToggleBottomDockMaximize}
+            onExpandFromTab={handleExpandBottomDockFromTab}
+            onResizeStart={handleBottomDockResizeStart}
+            onResizeDelta={handleBottomDockResizeDelta}
           />
         </main>
 
@@ -3309,6 +3517,10 @@ export default function App() {
             uvcDevices={uvcDevices}
             onRefreshUvcDevices={handleRefreshUvcDevices}
             onClosePanel={() => setShowRightPanel(false)}
+            widthPx={rightPanelWidth}
+            onResizeStart={handleRightPanelResizeStart}
+            onResizeDelta={handleRightPanelResizeDelta}
+            onToggleWideWidth={handleToggleRightPanelWide}
           />
         )}
 
@@ -3326,6 +3538,10 @@ export default function App() {
             lastRedoLabel={redoStack[redoStack.length - 1]?.label}
             onUndo={() => handleUndo(1)}
             onRedo={() => handleRedo(1)}
+            widthPx={aiPanelWidth}
+            onResizeStart={handleAiPanelResizeStart}
+            onResizeDelta={handleAiPanelResizeDelta}
+            onToggleWideWidth={handleToggleAiPanelWide}
           />
         )}
       </div>

@@ -28,6 +28,7 @@ import {
   AiStudioAction,
   StudioLiveContext,
 } from '../ai/studioKnowledge';
+import { ResizeHandle } from './ResizeHandle';
 
 interface AiAssistantPanelProps {
   studioContext: StudioLiveContext;
@@ -41,6 +42,11 @@ interface AiAssistantPanelProps {
   lastRedoLabel?: string;
   onUndo?: () => void;
   onRedo?: () => void;
+  widthPx?: number;
+  onResizeStart?: () => void;
+  onResizeDelta?: (deltaX: number) => void;
+  onResizeEnd?: () => void;
+  onToggleWideWidth?: () => void;
 }
 
 const QUICK_STARTER_PROMPTS = [
@@ -332,6 +338,11 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   lastRedoLabel,
   onUndo,
   onRedo,
+  widthPx = 380,
+  onResizeStart,
+  onResizeDelta,
+  onResizeEnd,
+  onToggleWideWidth,
 }) => {
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -507,7 +518,21 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   };
 
   return (
-    <aside className="w-[380px] shrink-0 h-full bg-[#FBF9F1] border-l border-[#E6E0D2] flex flex-col overflow-hidden">
+    <aside
+      style={{ width: `${Math.round(widthPx)}px` }}
+      className="relative shrink-0 h-full bg-[#FBF9F1] border-l border-[#E6E0D2] flex flex-col overflow-hidden"
+    >
+      {onResizeDelta && (
+        <ResizeHandle
+          direction="vertical"
+          label="Resize AI assistant panel"
+          onDragStart={onResizeStart}
+          onDragDelta={onResizeDelta}
+          onDragEnd={onResizeEnd}
+          onDoubleClick={onToggleWideWidth}
+          className="absolute top-0 bottom-0 left-0"
+        />
+      )}
       {/* Header Bar */}
       <div className="h-[40px] px-3 bg-[#F6F1DF] border-b border-[#E6E0D2] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
