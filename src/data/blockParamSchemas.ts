@@ -857,6 +857,15 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 'STM32H743', label: 'STM32H743' },
       ],
     },
+    fontSize: {
+      valueType: 'number',
+      options: [
+        { value: 1, label: '1x (8px — Default)' },
+        { value: 2, label: '2x (16px — Large)' },
+        { value: 3, label: '3x (24px — XL)' },
+        { value: 4, label: '4x (32px — Huge)' },
+      ],
+    },
     drawShape: {
       valueType: 'string',
       options: [
@@ -916,6 +925,24 @@ const NODE_SCOPED_PARAM_SELECTS: Record<string, Record<string, SelectParamSpec>>
         { value: 'red', label: 'Red (#FF3B30)' },
         { value: 'orange', label: 'Orange (#FF9500)' },
         { value: 'white', label: 'White (#FFFFFF)' },
+      ],
+    },
+  },
+  custom_drawing: {
+    canvasWidth: {
+      valueType: 'number',
+      options: [
+        { value: 160, label: '160 px (ST7735 / QQVGA)' },
+        { value: 240, label: '240 px (ST7789)' },
+        { value: 320, label: '320 px (QVGA)' },
+      ],
+    },
+    canvasHeight: {
+      valueType: 'number',
+      options: [
+        { value: 80, label: '80 px (ST7735 Landscape)' },
+        { value: 120, label: '120 px (QQVGA)' },
+        { value: 240, label: '240 px (QVGA / ST7789)' },
       ],
     },
   },

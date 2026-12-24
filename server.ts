@@ -34,6 +34,17 @@ import {
   updateProject,
   VersionDataCorruptError,
 } from './server/projectsDb';
+import {
+  deleteWorkspaceProject,
+  ensureWorkspaceDirectories,
+  listWorkspaceProjects,
+  loadWorkspaceProject,
+  normalizeTaskType,
+  readWorkspaceProjectLog,
+  sanitizeProjectSlug,
+  saveWorkspaceProject,
+  WorkspaceValidationError,
+} from './server/modelWorkspace';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -645,6 +656,8 @@ async function startServer() {
     next();
   });
 
+  ensureWorkspaceDirectories();
+  app.use('/api/model-workspace', express.json({ limit: '60mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (!err) {
@@ -1033,6 +1046,141 @@ async function startServer() {
         projectId: id,
         versionId,
       });
+    }
+  });
+
+  // =========================================================================
+  // Server-Side Filesystem ML Model Workspace API (/api/model-workspace)
+  // Stores real datasets, annotations, configs, logs & .tflite under model_workspace/<task>/<slug>/
+  // =========================================================================
+  app.get('/api/model-workspace', (req: Request, res: Response) => {
+    try {
+      const rawTask = typeof req.query.task === 'string' ? req.query.task : '';
+      const task = rawTask ? normalizeTaskType(rawTask) : undefined;
+      if (rawTask && !task) {
+        sendApiError(req, res, 400, `Invalid vision task filter: ${rawTask}`);
+        return;
+      }
+      const projects = listWorkspaceProjects(task ?? undefined);
+      res.json({ projects });
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(req, res, status, `Failed to list model workspace: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  });
+
+  app.get('/api/model-workspace/:task/:slug/log', (req: Request, res: Response) => {
+    try {
+      const task = normalizeTaskType(req.params.task);
+      const slug = sanitizeProjectSlug(req.params.slug);
+      if (!task || !slug) {
+        sendApiError(req, res, 400, 'Invalid task type or project folder slug.');
+        return;
+      }
+      const log = readWorkspaceProjectLog(task, slug);
+      if (!log) {
+        sendApiError(req, res, 404, `Model workspace project not found: ${slug}`);
+        return;
+      }
+      res.json(log);
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(req, res, status, `Failed to read build log: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  });
+
+  app.get('/api/model-workspace/:task/:slug', (req: Request, res: Response) => {
+    try {
+      const task = normalizeTaskType(req.params.task);
+      const slug = sanitizeProjectSlug(req.params.slug);
+      if (!task || !slug) {
+        sendApiError(req, res, 400, 'Invalid task type or project folder slug.');
+        return;
+      }
+      const project = loadWorkspaceProject(task, slug);
+      if (!project) {
+        sendApiError(req, res, 404, `Model workspace project not found: ${slug}`);
+        return;
+      }
+      res.json({ project });
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(req, res, status, `Failed to load model project: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  });
+
+  app.post('/api/model-workspace/:task/:slug/save', (req: Request, res: Response) => {
+    try {
+      const task = normalizeTaskType(req.params.task);
+      const slug = sanitizeProjectSlug(req.params.slug);
+      if (!task || !slug) {
+        sendApiError(req, res, 400, 'Invalid task type or project folder name.');
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const project = saveWorkspaceProject({
+        task,
+        slug,
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : slug,
+        classes: Array.isArray(body.classes) ? body.classes : [],
+        impulse: body.impulse && typeof body.impulse === 'object' ? (body.impulse as Record<string, unknown>) : {},
+        optConfig: body.optConfig && typeof body.optConfig === 'object' ? (body.optConfig as Record<string, unknown>) : {},
+        samples: Array.isArray(body.samples)
+          ? (body.samples as Array<{
+              id: string;
+              dataUrl: string;
+              width: number;
+              height: number;
+              source: string;
+              classId?: string;
+              boxes?: unknown[];
+              maskGrid?: number[];
+              maskSize?: number;
+              keypoints?: unknown[];
+            }>)
+          : [],
+        epochHistory: Array.isArray(body.epochHistory) ? (body.epochHistory as Array<Record<string, unknown>>) : [],
+        evaluation: body.evaluation && typeof body.evaluation === 'object' ? (body.evaluation as Record<string, unknown>) : null,
+        artifact:
+          body.artifact && typeof body.artifact === 'object'
+            ? (body.artifact as {
+                filename: string;
+                bytesBase64: string;
+                labelsText: string;
+                task: typeof task;
+                inputSize: number;
+                colorMode: 'RGB' | 'GRAYSCALE';
+                skeletonPreset?: string;
+                verifiedHeader: Record<string, unknown>;
+                profile: Record<string, unknown>;
+                quantWeightsBase64?: string[];
+              })
+            : null,
+      });
+      res.json({ project });
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(req, res, status, `Failed to save model project: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  });
+
+  app.delete('/api/model-workspace/:task/:slug', (req: Request, res: Response) => {
+    try {
+      const task = normalizeTaskType(req.params.task);
+      const slug = sanitizeProjectSlug(req.params.slug);
+      if (!task || !slug) {
+        sendApiError(req, res, 400, 'Invalid task type or project folder slug.');
+        return;
+      }
+      const deleted = deleteWorkspaceProject(task, slug);
+      if (!deleted) {
+        sendApiError(req, res, 404, `Model workspace project not found: ${slug}`);
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(req, res, status, `Failed to delete model project: ${err instanceof Error ? err.message : String(err)}`, err);
     }
   });
 

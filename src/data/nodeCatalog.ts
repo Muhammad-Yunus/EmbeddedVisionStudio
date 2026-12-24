@@ -1,4 +1,5 @@
 import { FlowEdge, FlowNode, NodeCategory, NodePort, NodeThemeColor } from '../types/studio';
+import { DEFAULT_CUSTOM_DRAWING_LAYERS_JSON } from '../drawing/customDrawingTypes';
 
 export interface NodeTemplate {
   type: string;
@@ -658,6 +659,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
       textY: 4,
       textColor: 'yellow',
       bgColor: 'black',
+      fontSize: 1,
       drawShape: 'none',
       shapeX: 8,
       shapeY: 8,
@@ -694,6 +696,32 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
       showLabels: true,
       showFps: true,
       showCrosshair: false,
+    },
+    hasPreview: true,
+    previewStage: 'display',
+  },
+  {
+    type: 'custom_drawing',
+    label: 'Custom Drawing Canvas (Shapes & Expr)',
+    title: 'Custom Drawing',
+    subtitle: 'Shapes / Expr / Font / Freehand',
+    category: 'DISPLAY & OSD',
+    theme: 'peach',
+    width: 196,
+    inputs: [
+      { id: 'image', label: 'image', dataType: 'image' },
+      { id: 'label', label: 'label', dataType: 'any' },
+      { id: 'value', label: 'value', dataType: 'any' },
+      { id: 'detections', label: 'boxes', dataType: 'detections' },
+      { id: 'keypoints', label: 'keypoints', dataType: 'any' },
+    ],
+    outputs: [{ id: 'image', label: 'frame', dataType: 'image' }],
+    defaultParams: {
+      canvasWidth: 160,
+      canvasHeight: 80,
+      bgColor: '#000000',
+      bgTransparent: true,
+      layersJson: DEFAULT_CUSTOM_DRAWING_LAYERS_JSON,
     },
     hasPreview: true,
     previewStage: 'display',

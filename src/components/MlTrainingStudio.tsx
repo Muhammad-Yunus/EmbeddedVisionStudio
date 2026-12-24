@@ -27,6 +27,9 @@ import {
   Grid3X3,
   Eraser,
   Paintbrush,
+  FolderOpen,
+  HardDrive,
+  Save,
 } from 'lucide-react';
 import {
   BoundingBox,
@@ -56,6 +59,15 @@ import {
 } from '../ml/tfliteSerializer';
 import { ConnectionMode } from '../types/studio';
 import { RoboflowImportPanel } from './RoboflowImportPanel';
+import { ModelWorkspaceModal } from './ModelWorkspaceModal';
+import {
+  deleteModelWorkspaceProject,
+  listModelWorkspaceProjects,
+  loadModelWorkspaceProject,
+  ModelWorkspaceSummary,
+  saveModelWorkspaceProject,
+  slugifyModelProjectName,
+} from '../api/modelWorkspaceApi';
 
 interface MlTrainingStudioProps {
   connectionMode: ConnectionMode;
@@ -65,7 +77,15 @@ interface MlTrainingStudioProps {
   onDeployTfliteToHardware: (
     artifact: CompiledTfliteArtifact,
     onProgress: (pct: number, stage: string) => void
-  ) => Promise<void>;
+  ) => Promise<{
+    ok: boolean;
+    modelPath: string;
+    labelsPath: string;
+    syncModelPath: string;
+    syncLabelsPath: string;
+    hasSd: boolean;
+    error?: string;
+  }>;
   onSyncModelToFlowGraph: (artifact: CompiledTfliteArtifact, labels: string[]) => void;
 }
 
@@ -306,6 +326,203 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [compiledArtifact, setCompiledArtifact] = useState<CompiledTfliteArtifact | null>(null);
   const [deployProgress, setDeployProgress] = useState<{ pct: number; stage: string } | null>(null);
+  const [lastDeployResult, setLastDeployResult] = useState<{
+    ok: boolean;
+    syncModelPath: string;
+    syncLabelsPath: string;
+    hasSd: boolean;
+    error?: string;
+  } | null>(null);
+
+  // Disk-Backed Model Workspace State (server model_workspace/<task>/<slug>/ — ZERO localStorage/IndexedDB)
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceProjects, setWorkspaceProjects] = useState<ModelWorkspaceSummary[]>([]);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const workspaceBusyRef = useRef(false);
+  const [isWorkspaceDirty, setIsWorkspaceDirty] = useState(false);
+  const suppressDirtyRef = useRef(true);
+  const [activeWorkspaceSlug, setActiveWorkspaceSlug] = useState<string | null>(null);
+  const [activeWorkspaceName, setActiveWorkspaceName] = useState<string>('default_project');
+  const [workspaceNotice, setWorkspaceNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (suppressDirtyRef.current) {
+      suppressDirtyRef.current = false;
+      return;
+    }
+    setIsWorkspaceDirty(true);
+  }, [classesByTask, samplesByTask, impulse, optConfig, epochHistory, evaluation, compiledArtifact]);
+
+  const TASK_FOLDER_NAMES: Record<MlTaskType, string> = {
+    classification: 'image_classification',
+    object_detection: 'object_detection',
+    semantic_segmentation: 'semantic_segmentation',
+    pose_estimation: 'pose_estimation',
+  };
+
+  const refreshWorkspaceList = useCallback(async () => {
+    setWorkspaceLoading(true);
+    try {
+      const list = await listModelWorkspaceProjects();
+      setWorkspaceProjects(list);
+    } catch (err) {
+      onLog('system', `Model workspace list failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  }, [onLog]);
+
+  useEffect(() => {
+    refreshWorkspaceList();
+  }, [refreshWorkspaceList]);
+
+  const handleSaveToWorkspace = useCallback(
+    async (name: string, slugRaw: string) => {
+      if (workspaceBusyRef.current) return;
+      const slug = slugifyModelProjectName(slugRaw || name);
+      if (!slug) return;
+      workspaceBusyRef.current = true;
+      setWorkspaceBusy(true);
+      setWorkspaceNotice(null);
+      try {
+        const saved = await saveModelWorkspaceProject({
+          task,
+          slug,
+          name: name.trim() || slug,
+          classes: classesByTask[task],
+          impulse,
+          optConfig,
+          samples: samplesByTask[task],
+          epochHistory,
+          evaluation,
+          artifact: compiledArtifact,
+        });
+        setActiveWorkspaceSlug(saved.slug);
+        setActiveWorkspaceName(saved.name);
+        setIsWorkspaceDirty(false);
+        setWorkspaceNotice({ ok: true, text: `Saved to ${saved.relativePath}/` });
+        onLog(
+          'system',
+          `Saved ML project to ${saved.relativePath}/ (${saved.sampleCount} images, ${saved.classCount} classes${saved.hasTrainedModel ? `, ${saved.modelFilename}` : ''}).`,
+          'success'
+        );
+        await refreshWorkspaceList();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWorkspaceNotice({ ok: false, text: msg });
+        onLog('system', `Save to model_workspace failed: ${msg}`, 'error');
+      } finally {
+        workspaceBusyRef.current = false;
+        setWorkspaceBusy(false);
+      }
+    },
+    [task, classesByTask, samplesByTask, impulse, optConfig, epochHistory, evaluation, compiledArtifact, onLog, refreshWorkspaceList]
+  );
+
+  const handleLoadFromWorkspace = useCallback(
+    async (loadTask: MlTaskType, slug: string) => {
+      if (workspaceBusyRef.current) return;
+      workspaceBusyRef.current = true;
+      setWorkspaceBusy(true);
+      setWorkspaceNotice(null);
+      try {
+        const loaded = await loadModelWorkspaceProject(loadTask, slug);
+        suppressDirtyRef.current = true;
+        setTask(loaded.task);
+        setClassesByTask((prev) => ({ ...prev, [loaded.task]: loaded.classes }));
+        if (loaded.classes.length > 0) {
+          setActiveClassByTask((prev) => ({ ...prev, [loaded.task]: loaded.classes[0].id }));
+        }
+        setSamplesByTask((prev) => ({ ...prev, [loaded.task]: loaded.samples }));
+        if (loaded.impulse) setImpulse((prev) => ({ ...prev, ...loaded.impulse }));
+        if (loaded.optConfig) setOptConfig((prev) => ({ ...prev, ...loaded.optConfig }));
+        setEpochHistory(loaded.epochHistory);
+        setEvaluation(loaded.evaluation);
+        setCompiledArtifact(loaded.artifact);
+        trainedModelRef.current?.dispose();
+        trainedModelRef.current = null;
+        setSelectedSampleId(loaded.samples[0]?.id ?? null);
+        setActiveWorkspaceSlug(loaded.slug);
+        setActiveWorkspaceName(loaded.name);
+        setIsWorkspaceDirty(false);
+        setStep(loaded.artifact ? 'optimize' : loaded.epochHistory.length > 0 ? 'train' : 'dataset');
+        setWorkspaceOpen(false);
+        setWorkspaceNotice({ ok: true, text: `Loaded ${loaded.relativePath}/` });
+        onLog(
+          'system',
+          `Loaded ML project from ${loaded.relativePath}/ (${loaded.samples.length} images${loaded.artifact ? `, ${loaded.artifact.filename}` : ''}).`,
+          'success'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWorkspaceNotice({ ok: false, text: msg });
+        onLog('system', `Load from model_workspace failed: ${msg}`, 'error');
+      } finally {
+        workspaceBusyRef.current = false;
+        setWorkspaceBusy(false);
+      }
+    },
+    [onLog]
+  );
+
+  const handleNewWorkspaceProject = useCallback(
+    (name: string) => {
+      const slug = slugifyModelProjectName(name) || 'new_project';
+      const defaultClasses: ClassLabel[] =
+        task === 'pose_estimation'
+          ? []
+          : task === 'semantic_segmentation'
+            ? [
+                { id: 'seg_1', name: 'Target Region', color: CLASS_PALETTE[1] },
+                { id: 'seg_2', name: 'Obstacle', color: CLASS_PALETTE[2] },
+              ]
+            : [
+                { id: `${task}_1`, name: 'Class 1', color: CLASS_PALETTE[0] },
+                { id: `${task}_2`, name: 'Class 2', color: CLASS_PALETTE[1] },
+              ];
+      suppressDirtyRef.current = true;
+      setClassesByTask((prev) => ({ ...prev, [task]: defaultClasses }));
+      setActiveClassByTask((prev) => ({ ...prev, [task]: defaultClasses[0]?.id ?? '' }));
+      setSamplesByTask((prev) => ({ ...prev, [task]: [] }));
+      setEpochHistory([]);
+      setEvaluation(null);
+      setCompiledArtifact(null);
+      trainedModelRef.current?.dispose();
+      trainedModelRef.current = null;
+      setSelectedSampleId(null);
+      setActiveWorkspaceSlug(slug);
+      setActiveWorkspaceName(name.trim() || slug);
+      setIsWorkspaceDirty(true);
+      setStep('dataset');
+      setWorkspaceOpen(false);
+      setWorkspaceNotice({ ok: true, text: `Ready new project: model_workspace/${TASK_FOLDER_NAMES[task]}/${slug}/ (unsaved)` });
+    },
+    [task]
+  );
+
+  const handleDeleteWorkspaceProject = useCallback(
+    async (delTask: MlTaskType, slug: string) => {
+      if (workspaceBusyRef.current) return;
+      workspaceBusyRef.current = true;
+      setWorkspaceBusy(true);
+      try {
+        await deleteModelWorkspaceProject(delTask, slug);
+        if (delTask === task && slug === activeWorkspaceSlug) {
+          setActiveWorkspaceSlug(null);
+          setIsWorkspaceDirty(false);
+        }
+        onLog('system', `Deleted model_workspace/${TASK_FOLDER_NAMES[delTask]}/${slug}/ from disk.`, 'info');
+        await refreshWorkspaceList();
+      } catch (err) {
+        onLog('system', `Delete failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      } finally {
+        workspaceBusyRef.current = false;
+        setWorkspaceBusy(false);
+      }
+    },
+    [task, activeWorkspaceSlug, onLog, refreshWorkspaceList]
+  );
 
   // Live Test State (Step 4 — Teachable Machine Preview Style)
   const [testSource, setTestSource] = useState<'webcam' | 'openmv' | 'upload'>('webcam');
@@ -1123,11 +1340,13 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
 
   const handleDeployToStm32 = async () => {
     if (!compiledArtifact) return;
-    setDeployProgress({ pct: 0, stage: 'Preparing STM32H743 flash write...' });
+    setLastDeployResult(null);
+    setDeployProgress({ pct: 0, stage: 'Checking STM32H743 storage (/sd vs Flash Root)...' });
     try {
-      await onDeployTfliteToHardware(compiledArtifact, (pct, stage) => {
+      const res = await onDeployTfliteToHardware(compiledArtifact, (pct, stage) => {
         setDeployProgress({ pct, stage });
       });
+      setLastDeployResult(res);
     } finally {
       setTimeout(() => setDeployProgress(null), 1200);
     }
@@ -1399,7 +1618,8 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           ).map((s) => {
             const active = step === s.id;
             const disabled =
-              (s.id === 'optimize' || s.id === 'test') && !trainedModelRef.current;
+              (s.id === 'optimize' && !trainedModelRef.current && !compiledArtifact) ||
+              (s.id === 'test' && !trainedModelRef.current);
             return (
               <button
                 key={s.id}
@@ -1432,6 +1652,67 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           <span className="ml-2 px-2 py-1 rounded bg-white border border-[#E6E0D2] font-mono text-[10px] text-[#5F6672]">
             TF.js: {tfBackend}
           </span>
+        </div>
+      </div>
+
+      {/* Disk-Backed Model Workspace Bar (model_workspace/<task_type>/<project>/) */}
+      <div className="shrink-0 bg-[#FBF9F1] border-b border-[#E6E0D2] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <HardDrive className="w-3.5 h-3.5 text-[#9A6B0A] shrink-0" />
+          <span className="text-[11px] font-mono text-[#4B5563] truncate">
+            model_workspace/{TASK_FOLDER_NAMES[task]}/
+            <strong className="text-[#1F2328]">{activeWorkspaceSlug ?? '(unsaved)'}</strong>
+          </span>
+          {isWorkspaceDirty && (
+            <span
+              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 shrink-0"
+              title="Changes have not been saved to model_workspace/ yet"
+            >
+              Unsaved changes
+            </span>
+          )}
+          {workspaceNotice && (
+            <span
+              className={`text-[10.5px] font-mono px-2 py-0.5 rounded border truncate max-w-[320px] ${
+                workspaceNotice.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              {workspaceNotice.text}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={workspaceBusy}
+            onClick={() => {
+              if (activeWorkspaceSlug) {
+                handleSaveToWorkspace(activeWorkspaceName, activeWorkspaceSlug);
+              } else {
+                setWorkspaceOpen(true);
+              }
+            }}
+            className="px-2.5 py-1 rounded-lg bg-[#2B2B2E] hover:bg-[#1F2328] disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+            title="Save dataset, annotations, hyperparameters, build logs & compiled model to disk"
+          >
+            <Save className="w-3 h-3 text-[#F3CC38]" />
+            {activeWorkspaceSlug ? 'Save Project' : 'Save As...'}
+          </button>
+          <button
+            type="button"
+            disabled={workspaceBusy}
+            onClick={() => {
+              refreshWorkspaceList();
+              setWorkspaceOpen(true);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#FEF6D0] border border-[#DCD6C8] text-[#1F2328] text-[11px] font-semibold inline-flex items-center gap-1"
+            title="Browse, load, create, or delete saved ML projects in model_workspace/"
+          >
+            <FolderOpen className="w-3 h-3 text-[#9A6B0A]" />
+            Workspace ({workspaceProjects.length})
+          </button>
         </div>
       </div>
 
@@ -2693,11 +2974,11 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                         type="button"
                         disabled={!isHardwareConnected || deployProgress !== null}
                         onClick={handleDeployToStm32}
-                        title="Write compiled .tflite + labels.txt directly to STM32H743 MicroSD (/sd/) via Web Serial"
+                        title="Write compiled .tflite + labels.txt to STM32H743 via Web Serial (auto-detects MicroSD /sd/ or falls back to internal Flash Root)"
                         className="px-3 py-1.5 rounded-lg bg-[#2B2B2E] hover:bg-[#1A1A1D] disabled:opacity-45 text-white text-[12px] font-semibold inline-flex items-center gap-1.5"
                       >
                         <Rocket className="w-3.5 h-3.5 text-[#F3CC38]" />
-                        <span>Deploy to STM32H743 (/sd/)</span>
+                        <span>Deploy to STM32H743</span>
                       </button>
                       <button
                         type="button"
@@ -2727,6 +3008,20 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
                             style={{ width: `${deployProgress.pct}%` }}
                           />
                         </div>
+                      </div>
+                    )}
+
+                    {!deployProgress && lastDeployResult && (
+                      <div
+                        className={`text-[11px] font-mono px-2.5 py-1.5 rounded-lg border ${
+                          lastDeployResult.ok
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-red-50 border-red-200 text-red-700'
+                        }`}
+                      >
+                        {lastDeployResult.ok
+                          ? `Written to ${lastDeployResult.hasSd ? 'MicroSD (/sd/)' : 'Internal Flash Root'}: ${lastDeployResult.syncModelPath} + ${lastDeployResult.syncLabelsPath} (click Sync to Flow Graph to match node paths)`
+                          : `Deploy failed: ${lastDeployResult.error ?? 'Unknown error'}`}
                       </div>
                     )}
                   </div>
@@ -3008,6 +3303,22 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
           </div>
         )}
       </div>
+
+      <ModelWorkspaceModal
+        isOpen={workspaceOpen}
+        currentTask={task}
+        activeProjectSlug={activeWorkspaceSlug}
+        activeProjectName={activeWorkspaceName}
+        projects={workspaceProjects}
+        isLoading={workspaceLoading}
+        isBusy={workspaceBusy}
+        onClose={() => setWorkspaceOpen(false)}
+        onRefresh={refreshWorkspaceList}
+        onLoadProject={handleLoadFromWorkspace}
+        onSaveAs={handleSaveToWorkspace}
+        onNewProject={handleNewWorkspaceProject}
+        onDeleteProject={handleDeleteWorkspaceProject}
+      />
     </div>
   );
 };

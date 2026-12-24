@@ -646,6 +646,7 @@ export const VideoStreamPanel: React.FC<VideoStreamPanelProps> = ({
           pins={pins}
           pinLiveValues={pinLiveValues}
           problems={problems}
+          liveFrameCanvas={mainCanvasRef.current}
           onUpdateNodeParam={onUpdateNodeParam}
           onToggleSinglePreview={onToggleSinglePreview}
           onInspectNodeCode={onInspectNodeCode}

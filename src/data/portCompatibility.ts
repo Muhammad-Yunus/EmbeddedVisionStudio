@@ -137,6 +137,7 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'blob_detector',
     'image_preprocessor',
     'osd_annotator',
+    'custom_drawing',
     'lcd_display',
     'face_detection',
     'code_scanner',
@@ -147,6 +148,7 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
   ],
   detections: [
     'osd_annotator',
+    'custom_drawing',
     'object_tracker',
     'counting_line',
     'polygon_zone',
@@ -172,12 +174,14 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'servo_controller',
     'dac_output',
     'osd_annotator',
+    'custom_drawing',
     'lcd_display',
     'usb_vcp_debug',
     'uart_serial',
   ],
   string: [
     'osd_annotator',
+    'custom_drawing',
     'lcd_display',
     'uart_serial',
     'usb_vcp_debug',
@@ -187,6 +191,7 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
   any: [
     'lcd_display',
     'osd_annotator',
+    'custom_drawing',
     'usb_vcp_debug',
     'uart_serial',
     'sd_card_mount',
@@ -283,6 +288,12 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
     'lcd_display',
     'sd_card_storage',
     'mjpeg_recorder',
+  ],
+  'custom_drawing:image': [
+    'lcd_display',
+    'sd_card_storage',
+    'mjpeg_recorder',
+    'usb_vcp_debug',
   ],
   'counting_line:crossed': [
     'pwm_buzzer',

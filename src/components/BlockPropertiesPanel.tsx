@@ -13,6 +13,7 @@ import {
   Trash2,
   Plug,
   MousePointerClick,
+  Paintbrush,
 } from 'lucide-react';
 import {
   FlowEdge,
@@ -30,6 +31,8 @@ import {
   SelectOption,
 } from '../data/blockParamSchemas';
 import { isPortTypeCompatible, PORT_TYPE_META } from '../data/portCompatibility';
+import { CustomDrawingEditorModal } from './CustomDrawingEditorModal';
+import { parseCustomDrawingLayers } from '../drawing/customDrawingTypes';
 
 interface BlockPropertiesPanelProps {
   node: FlowNode | null;
@@ -39,6 +42,7 @@ interface BlockPropertiesPanelProps {
   pins: Stm32PinConfig[];
   pinLiveValues: Record<string, string>;
   problems: GraphProblem[];
+  liveFrameCanvas?: HTMLCanvasElement | null;
   onUpdateNodeParam: (nodeId: string, key: string, value: string | number | boolean) => void;
   onToggleSinglePreview: (nodeId: string) => void;
   onInspectNodeCode: (nodeId: string) => void;
@@ -153,6 +157,7 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
   pins,
   pinLiveValues,
   problems,
+  liveFrameCanvas = null,
   onUpdateNodeParam,
   onToggleSinglePreview,
   onInspectNodeCode,
@@ -164,9 +169,11 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
 }) => {
   // Tracks which allowCustom select fields the user explicitly switched to manual edit
   const [customModeKeys, setCustomModeKeys] = useState<Record<string, boolean>>({});
+  const [drawingEditorOpen, setDrawingEditorOpen] = useState(false);
 
   useEffect(() => {
     setCustomModeKeys({});
+    setDrawingEditorOpen(false);
   }, [node?.id]);
 
   const pinLookup = useMemo(() => {
@@ -485,7 +492,11 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
   }
 
   const badge = THEME_BADGE_STYLES[node.theme] ?? THEME_BADGE_STYLES.sky;
-  const paramEntries = Object.entries(node.params);
+  const paramEntries = Object.entries(node.params).filter(
+    ([key]) => !(node.type === 'custom_drawing' && key === 'layersJson')
+  );
+  const customDrawingLayers =
+    node.type === 'custom_drawing' ? parseCustomDrawingLayers(node.params.layersJson) : [];
 
   const toggleCustomMode = (key: string) => {
     setCustomModeKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -574,6 +585,32 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
           </div>
         );
       })()}
+
+      {/* Custom Drawing Visual Designer Launcher */}
+      {node.type === 'custom_drawing' && (
+        <div className="bg-[#FFFDF7] border border-[#E5CD7B] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Paintbrush className="w-3.5 h-3.5 text-[#9A6B0A]" />
+              <h3 className="text-[12.5px] font-semibold text-[#1F2328]">Drawing Layers</h3>
+            </div>
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#FCF2CE] border border-[#E5CD7B] text-[#614A0E]">
+              {customDrawingLayers.length} layers
+            </span>
+          </div>
+          <div className="text-[11px] text-[#5F6672] leading-snug">
+            Design shapes, freehand strokes, bound boxes/keypoints, font size/style/weight, transparent bg &amp; formatted expressions.
+          </div>
+          <button
+            type="button"
+            onClick={() => setDrawingEditorOpen(true)}
+            className="w-full py-2 px-3 rounded-lg bg-[#2B2B2E] hover:bg-[#1F2328] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Paintbrush className="w-3.5 h-3.5 text-[#F3CC38]" />
+            <span>Open Visual Designer</span>
+          </button>
+        </div>
+      )}
 
       {/* Editable Block Parameters Card */}
       <div className="bg-white border border-[#E7E2D6] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -918,6 +955,27 @@ export const BlockPropertiesPanel: React.FC<BlockPropertiesPanelProps> = ({
           )}
         </div>
       </div>
+
+      {node.type === 'custom_drawing' && (
+        <CustomDrawingEditorModal
+          isOpen={drawingEditorOpen}
+          nodeTitle={node.title}
+          canvasWidth={Number(node.params.canvasWidth ?? 160) || 160}
+          canvasHeight={Number(node.params.canvasHeight ?? 80) || 80}
+          bgColor={String(node.params.bgColor ?? '#000000')}
+          bgTransparent={Boolean(node.params.bgTransparent)}
+          layersJson={String(node.params.layersJson ?? '')}
+          liveFrameCanvas={liveFrameCanvas}
+          onClose={() => setDrawingEditorOpen(false)}
+          onSave={(updates) => {
+            onUpdateNodeParam(node.id, 'canvasWidth', updates.canvasWidth);
+            onUpdateNodeParam(node.id, 'canvasHeight', updates.canvasHeight);
+            onUpdateNodeParam(node.id, 'bgColor', updates.bgColor);
+            onUpdateNodeParam(node.id, 'bgTransparent', updates.bgTransparent);
+            onUpdateNodeParam(node.id, 'layersJson', updates.layersJson);
+          }}
+        />
+      )}
     </div>
   );
 };

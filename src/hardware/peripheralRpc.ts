@@ -211,10 +211,12 @@ try:
     has_sd = False
     try:
         os.stat("/sd")
+        os.listdir("/sd")
         has_sd = True
     except Exception:
         has_sd = False
-    target = "/sd" if has_sd else os.getcwd().rstrip("/")
+    cwd = os.getcwd().rstrip("/")
+    target = "/sd" if has_sd else cwd
     print("__OMV_IO__:" + ujson.dumps({"ok": True, "dir": target, "hasSd": has_sd}))
 except Exception as e:
     print("__OMV_IO__:" + ujson.dumps({"ok": False, "dir": "", "hasSd": False, "error": str(e)}))

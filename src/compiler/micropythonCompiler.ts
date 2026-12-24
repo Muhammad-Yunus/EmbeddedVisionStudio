@@ -1,5 +1,10 @@
 import { FlowEdge, FlowNode, GraphProblem, Stm32PinConfig } from '../types/studio';
 import { resolveLcdRgbTuple } from '../hardware/st7735TwinRenderer';
+import {
+  compileTemplateToMicroPython,
+  parseCustomDrawingLayers,
+  resolveDrawingRgbTuple,
+} from '../drawing/customDrawingTypes';
 
 export interface NodeCodeRange {
   start: number; // 1-indexed inclusive line in main loop
@@ -236,6 +241,9 @@ export function compileFlowGraphToMicroPython(
       if (n.type === 'osd_annotator' && incomingByPort.has(`${n.id}:label`)) {
         return false;
       }
+      if (n.type === 'custom_drawing') {
+        return false;
+      }
       return true;
     })
   );
@@ -258,6 +266,9 @@ export function compileFlowGraphToMicroPython(
             if (hasText || hasOverlay) continue;
           }
           if (node.type === 'osd_annotator' && incomingByPort.has(`${node.id}:label`)) {
+            continue;
+          }
+          if (node.type === 'custom_drawing') {
             continue;
           }
           problems.push({
@@ -491,6 +502,7 @@ export function compileFlowGraphToMicroPython(
         if (n.type === 'apriltag_detector') imports.add('math');
         break;
       case 'osd_annotator':
+      case 'custom_drawing':
         imports.add('image');
         imports.add('sensor');
         needsCanvasHelper = true;
@@ -854,16 +866,22 @@ export function compileFlowGraphToMicroPython(
       case 'pose_estimation':
       case 'semantic_segmentation': {
         initChunk.push(`# @init ${node.id} (${node.title} — OpenMV 4.4.1 tf)`);
+        const modelPathStr = String(node.params.model ?? 'trained.tflite');
         initChunk.push('try:');
-        initChunk.push(`    net_${v} = tf.load(${pyStr(node.params.model ?? 'trained.tflite')}, load_to_fb=True)`);
+        initChunk.push(`    net_${v} = tf.load(${pyStr(modelPathStr)}, load_to_fb=True)`);
         initChunk.push('except Exception as _e:');
         initChunk.push(`    net_${v} = None`);
-        initChunk.push(`    print("TFLite load skipped [${node.id}]:", _e)`);
+        initChunk.push(`    print("TFLite load skipped [${node.id}]:", ${pyStr(modelPathStr)}, _e)`);
+        if (modelPathStr.startsWith('/sd/')) {
+          initChunk.push(`    print("  Hint: MicroSD /sd/ may not be mounted; try Flash Root:", ${pyStr(modelPathStr.replace(/^\/sd\//, ''))})`);
+        }
         if (node.type === 'classification' || node.type === 'tflite_inference') {
+          const labelsPathStr = String(node.params.labels ?? 'labels.txt');
           initChunk.push('try:');
-          initChunk.push(`    labels_${v} = [l.rstrip("\\n") for l in open(${pyStr(node.params.labels ?? 'labels.txt')})]`);
-          initChunk.push('except Exception:');
+          initChunk.push(`    labels_${v} = [l.rstrip("\\n") for l in open(${pyStr(labelsPathStr)})]`);
+          initChunk.push('except Exception as _le:');
           initChunk.push(`    labels_${v} = ["bg", "object"]`);
+          initChunk.push(`    print("Labels load skipped [${node.id}]:", ${pyStr(labelsPathStr)}, _le)`);
         } else if (node.type === 'object_detection') {
           const rawLabels = String(node.params.labels ?? 'bg,object').trim();
           if (rawLabels.endsWith('.txt')) {
@@ -1014,6 +1032,11 @@ export function compileFlowGraphToMicroPython(
       case 'osd_annotator': {
         initChunk.push(`# @init ${node.id} (${node.title} — offscreen fallback canvas)`);
         initChunk.push(`osd_canvas_${v} = None`);
+        break;
+      }
+      case 'custom_drawing': {
+        initChunk.push(`# @init ${node.id} (${node.title} — custom drawing fallback canvas)`);
+        initChunk.push(`draw_canvas_${v} = None`);
         break;
       }
       case 'mjpeg_recorder': {
@@ -1956,33 +1979,37 @@ export function compileFlowGraphToMicroPython(
         } else if (drawShape === 'cross') {
           body.push(`    ${imgOut}.draw_cross(${sx}, ${sy}, color=(${sr}, ${sg}, ${sb}), size=${sw}, thickness=1)`);
         }
+        const fontScale = Math.max(1, Math.min(4, Math.round(pyNum(node.params.fontSize, 1))));
+        const charW = 8 * fontScale;
+        const lineH = 12 * fontScale;
+        const scaleArg = fontScale > 1 ? `, scale=${fontScale}` : '';
         if (customText) {
           const textLines = customText.split(/\\n|\r?\n/).slice(0, 6);
           textLines.forEach((lineText, idx) => {
-            const lineTy = textY + idx * 12;
+            const lineTy = textY + idx * lineH;
             const clipped = lineText.slice(0, 26);
-            body.push(`    _lcd_tx_${v} = max(0, min(max(0, ${imgOut}.width() - 8), ${textX}))`);
-            body.push(`    _lcd_ty_${v} = max(0, min(max(0, ${imgOut}.height() - 10), ${lineTy}))`);
-            body.push(`    _lcd_tw_${v} = min(${imgOut}.width() - max(0, _lcd_tx_${v} - 2), len(${pyStr(clipped)}) * 8 + 4)`);
-            body.push(`    ${imgOut}.draw_rectangle(max(0, _lcd_tx_${v} - 2), max(0, _lcd_ty_${v} - 1), max(1, _lcd_tw_${v}), 12, color=(${br}, ${bg}, ${bb}), fill=True)`);
-            body.push(`    ${imgOut}.draw_string(_lcd_tx_${v}, _lcd_ty_${v}, ${pyStr(clipped)}, color=(${tr}, ${tg}, ${tb}))`);
+            body.push(`    _lcd_tx_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
+            body.push(`    _lcd_ty_${v} = max(0, min(max(0, ${imgOut}.height() - ${10 * fontScale}), ${lineTy}))`);
+            body.push(`    _lcd_tw_${v} = min(${imgOut}.width() - max(0, _lcd_tx_${v} - 2), len(${pyStr(clipped)}) * ${charW} + 4)`);
+            body.push(`    ${imgOut}.draw_rectangle(max(0, _lcd_tx_${v} - 2), max(0, _lcd_ty_${v} - 1), max(1, _lcd_tw_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+            body.push(`    ${imgOut}.draw_string(_lcd_tx_${v}, _lcd_ty_${v}, ${pyStr(clipped)}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
           });
           body.push(`    if ${overlayIn} is not None:`);
-          const ovrY = Math.min(Math.max(0, h - 12), textY + textLines.length * 12 + 2);
+          const ovrY = Math.min(Math.max(0, h - lineH), textY + textLines.length * lineH + 2);
           body.push(`        _lcd_ovr_${v} = str(${overlayIn})[:26]`);
-          body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - 8), ${textX}))`);
-          body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - 10), ${ovrY}))`);
-          body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * 8 + 4)`);
-          body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), 12, color=(${br}, ${bg}, ${bb}), fill=True)`);
-          body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb}))`);
+          body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
+          body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - ${10 * fontScale}), ${ovrY}))`);
+          body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * ${charW} + 4)`);
+          body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+          body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
         } else {
           body.push(`    if ${overlayIn} is not None:`);
           body.push(`        _lcd_ovr_${v} = str(${overlayIn})[:26]`);
-          body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - 8), ${textX}))`);
-          body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - 10), ${textY}))`);
-          body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * 8 + 4)`);
-          body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), 12, color=(${br}, ${bg}, ${bb}), fill=True)`);
-          body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb}))`);
+          body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
+          body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - ${10 * fontScale}), ${textY}))`);
+          body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * ${charW} + 4)`);
+          body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+          body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
         }
         body.push(`    if lcd_${v} is not None:`);
         body.push(`        try:`);
@@ -2057,6 +2084,195 @@ export function compileFlowGraphToMicroPython(
         }
         if (node.params.showCrosshair) {
           body.push(`    ${imgOut}.draw_cross(${imgOut}.width() // 2, ${imgOut}.height() // 2, color=(255, 255, 255))`);
+        }
+        break;
+      }
+      case 'custom_drawing': {
+        const cw = Math.max(40, Math.min(640, Math.round(pyNum(node.params.canvasWidth, 160))));
+        const ch = Math.max(40, Math.min(480, Math.round(pyNum(node.params.canvasHeight, 80))));
+        const [cbr, cbg, cbb] = resolveDrawingRgbTuple(String(node.params.bgColor ?? '#000000'), [0, 0, 0]);
+        const bgTransparent = Boolean(node.params.bgTransparent);
+        const lblIn = resolveInput(node.id, 'label', '""');
+        const valIn = resolveInput(node.id, 'value', '0.0');
+        const detIn = resolveInput(node.id, 'detections', '[]');
+        const kptIn = resolveInput(node.id, 'keypoints', '[]');
+        const imgOut = outVar(node.id, 'image');
+        const layers = parseCustomDrawingLayers(node.params.layersJson);
+
+        const hasDownstreamFrame = hasOutgoingEdge(node.id, 'image');
+        if (!hasDownstreamFrame) {
+          body.push(`    ${imgOut} = None`);
+          body.push(`    # custom_drawing [${node.id}]: frame output unconnected — skipping copy/draw to preserve upstream buffer`);
+          break;
+        }
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', imgOut, body, {
+          annotatedPortId: 'image',
+        });
+
+        body.push(`    if ${imgExpr} is None:`);
+        body.push(`        if draw_canvas_${v} is None:`);
+        body.push(`            draw_canvas_${v} = _alloc_rgb565_canvas(${cw}, ${ch})`);
+        body.push(`        draw_canvas_${v}.clear()`);
+        if (!bgTransparent && (cbr !== 0 || cbg !== 0 || cbb !== 0)) {
+          body.push(`        draw_canvas_${v}.draw_rectangle(0, 0, draw_canvas_${v}.width(), draw_canvas_${v}.height(), color=(${cbr}, ${cbg}, ${cbb}), fill=True)`);
+        }
+        body.push(`        ${imgOut} = draw_canvas_${v}`);
+        if (canDrawExpr !== null && canDrawExpr !== 'False') {
+          body.push(`    _cd_can_draw_${v} = (${canDrawExpr}) or (${imgOut} is draw_canvas_${v})`);
+        } else {
+          body.push(`    _cd_can_draw_${v} = ${imgOut} is not None`);
+        }
+        body.push(`    if _cd_can_draw_${v} and ${imgOut} is not None:`);
+        body.push(`        _sx_${v} = ${imgOut}.width() / ${cw}.0`);
+        body.push(`        _sy_${v} = ${imgOut}.height() / ${ch}.0`);
+        body.push(`        _sa_${v} = (_sx_${v} + _sy_${v}) / 2.0`);
+        body.push(`        label = str(${lblIn}) if ${lblIn} is not None else ""`);
+        body.push(`        try:`);
+        body.push(`            value = float(${valIn}) if ${valIn} is not None else 0.0`);
+        body.push(`        except Exception:`);
+        body.push(`            value = 0.0`);
+        body.push(`        score = value`);
+        body.push(`        fps = float(clock.fps())`);
+        body.push(`        boxes = ${detIn} if isinstance(${detIn}, (list, tuple)) else []`);
+        body.push(`        keypoints = ${kptIn} if isinstance(${kptIn}, (list, tuple)) else []`);
+        body.push(`        count = len(boxes)`);
+        body.push(`        frame = frame_idx`);
+
+        let emittedDraw = false;
+        layers.forEach((layer, idx) => {
+          if (!layer.visible) return;
+          emittedDraw = true;
+          if (layer.type === 'rect') {
+            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [0, 255, 255]);
+            const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [0, 255, 255]);
+            const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            body.push(`        _rx_${v}_${idx} = int(${Math.round(layer.x)} * _sx_${v})`);
+            body.push(`        _ry_${v}_${idx} = int(${Math.round(layer.y)} * _sy_${v})`);
+            body.push(`        _rw_${v}_${idx} = max(1, int(${Math.round(layer.w)} * _sx_${v}))`);
+            body.push(`        _rh_${v}_${idx} = max(1, int(${Math.round(layer.h)} * _sy_${v}))`);
+            if (layer.fill) {
+              body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=(${fr}, ${fg}, ${fb}), fill=True)`);
+            }
+            body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+          } else if (layer.type === 'circle') {
+            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
+            const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
+            const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            body.push(`        _cx_${v}_${idx} = int(${Math.round(layer.cx)} * _sx_${v})`);
+            body.push(`        _cy_${v}_${idx} = int(${Math.round(layer.cy)} * _sy_${v})`);
+            body.push(`        _cr_${v}_${idx} = max(1, int(${Math.round(layer.r)} * _sa_${v}))`);
+            if (layer.fill) {
+              body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=(${fr}, ${fg}, ${fb}), fill=True)`);
+            }
+            body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+          } else if (layer.type === 'line') {
+            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
+            const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            body.push(`        ${imgOut}.draw_line(int(${Math.round(layer.x1)} * _sx_${v}), int(${Math.round(layer.y1)} * _sy_${v}), int(${Math.round(layer.x2)} * _sx_${v}), int(${Math.round(layer.y2)} * _sy_${v}), color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+          } else if (layer.type === 'freehand' && layer.points.length >= 2) {
+            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
+            const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            const ptsPy = layer.points.slice(0, 64).map(([px, py]) => `(int(${Math.round(px)} * _sx_${v}), int(${Math.round(py)} * _sy_${v}))`).join(', ');
+            body.push(`        _pts_${v}_${idx} = [${ptsPy}]`);
+            if (layer.closed && layer.fill && layer.points.length >= 3) {
+              const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
+              body.push(`        _ymin = max(0, min(p[1] for p in _pts_${v}_${idx}))`);
+              body.push(`        _ymax = min(${imgOut}.height() - 1, max(p[1] for p in _pts_${v}_${idx}))`);
+              body.push(`        for _sy in range(_ymin, _ymax + 1):`);
+              body.push(`            _xs = []`);
+              body.push(`            for _j in range(len(_pts_${v}_${idx})):`);
+              body.push(`                _x1, _y1 = _pts_${v}_${idx}[_j]`);
+              body.push(`                _x2, _y2 = _pts_${v}_${idx}[(_j + 1) % len(_pts_${v}_${idx})]`);
+              body.push(`                if (_y1 <= _sy < _y2) or (_y2 <= _sy < _y1):`);
+              body.push(`                    _xs.append(max(0, min(${imgOut}.width() - 1, int(_x1 + (_sy - _y1) * (_x2 - _x1) / (_y2 - _y1)))))`);
+              body.push(`            _xs.sort()`);
+              body.push(`            for _k in range(0, len(_xs) - 1, 2):`);
+              body.push(`                ${imgOut}.draw_line(_xs[_k], _sy, _xs[_k + 1], _sy, color=(${fr}, ${fg}, ${fb}), thickness=1)`);
+            }
+            body.push(`        for _i in range(len(_pts_${v}_${idx}) - 1):`);
+            body.push(`            ${imgOut}.draw_line(_pts_${v}_${idx}[_i][0], _pts_${v}_${idx}[_i][1], _pts_${v}_${idx}[_i + 1][0], _pts_${v}_${idx}[_i + 1][1], color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            if (layer.closed) {
+              body.push(`        ${imgOut}.draw_line(_pts_${v}_${idx}[-1][0], _pts_${v}_${idx}[-1][1], _pts_${v}_${idx}[0][0], _pts_${v}_${idx}[0][1], color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            }
+          } else if (layer.type === 'detections') {
+            const [br, bg, bb] = resolveDrawingRgbTuple(layer.color, [0, 255, 136]);
+            const thick = Math.max(1, Math.min(5, Math.round(layer.thickness)));
+            const fScale = Math.max(1, Math.min(4, Math.round(layer.fontSize)));
+            const sArg = fScale > 1 ? `, scale=${fScale}` : '';
+            body.push(`        for _d in boxes:`);
+            body.push(`            _r, _dl, _ds = None, "", None`);
+            body.push(`            if isinstance(_d, dict):`);
+            body.push(`                _r = _d.get("rect") or (_d.get("x"), _d.get("y"), _d.get("w"), _d.get("h"))`);
+            body.push(`                _dl = str(_d.get("label") or _d.get("class") or _d.get("name") or "")`);
+            body.push(`                _ds = _d.get("score") if _d.get("score") is not None else _d.get("confidence")`);
+            body.push(`            elif hasattr(_d, "rect"):`);
+            body.push(`                _r = _d.rect()`);
+            body.push(`            if _r and len(_r) >= 4 and _r[0] is not None:`);
+            body.push(`                _rx, _ry, _rw, _rh = int(_r[0]), int(_r[1]), max(1, int(_r[2])), max(1, int(_r[3]))`);
+            if (layer.drawMode === 'box') {
+              body.push(`                ${imgOut}.draw_rectangle(_rx, _ry, _rw, _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+            } else if (layer.drawMode === 'corners') {
+              body.push(`                _cl = max(4, min(_rw, _rh) // 4)`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx + _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw - _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx + _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw - _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+            } else {
+              body.push(`                ${imgOut}.draw_cross(_rx + _rw // 2, _ry + _rh // 2, color=(${br}, ${bg}, ${bb}), size=5)`);
+            }
+            if (layer.showLabel) {
+              body.push(`                if _dl or _ds is not None:`);
+              body.push(`                    _dt = ("%s %.0f%%" % (_dl, float(_ds) * 100.0)) if (_ds is not None and float(_ds) <= 1.0) else (_dl if _dl else str(_ds))`);
+              body.push(`                    ${imgOut}.draw_string(_rx, max(0, _ry - ${10 * fScale}), _dt[:24], color=(${br}, ${bg}, ${bb})${sArg})`);
+            }
+          } else if (layer.type === 'keypoints') {
+            const [kr, kg, kb] = resolveDrawingRgbTuple(layer.color, [56, 189, 248]);
+            const [lr, lg, lb] = resolveDrawingRgbTuple(layer.lineColor, [56, 189, 248]);
+            const rad = Math.max(1, Math.min(10, Math.round(layer.radius)));
+            body.push(`        _kpts_${v}_${idx} = []`);
+            body.push(`        for _kp in keypoints:`);
+            body.push(`            if isinstance(_kp, dict) and "x" in _kp and "y" in _kp:`);
+            body.push(`                _kpts_${v}_${idx}.append((int(_kp["x"]), int(_kp["y"])))`);
+            body.push(`            elif isinstance(_kp, (list, tuple)) and len(_kp) >= 2:`);
+            body.push(`                _kpts_${v}_${idx}.append((int(_kp[0]), int(_kp[1])))`);
+            if (layer.drawSkeleton) {
+              body.push(`        for _ki in range(len(_kpts_${v}_${idx}) - 1):`);
+              body.push(`            ${imgOut}.draw_line(_kpts_${v}_${idx}[_ki][0], _kpts_${v}_${idx}[_ki][1], _kpts_${v}_${idx}[_ki + 1][0], _kpts_${v}_${idx}[_ki + 1][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+            }
+            body.push(`        for _px, _py in _kpts_${v}_${idx}:`);
+            body.push(`            ${imgOut}.draw_circle(_px, _py, ${rad}, color=(${kr}, ${kg}, ${kb}), fill=True)`);
+          } else if (layer.type === 'text') {
+            const [tr, tg, tb] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
+            const [br, bg, bb] = resolveDrawingRgbTuple(layer.bgColor, [0, 0, 0]);
+            const fScale = Math.max(1, Math.min(5, Math.round(layer.fontSize)));
+            const pad = Math.max(0, Math.min(12, Math.round(layer.padding)));
+            const charW = 8 * fScale;
+            const lineH = 10 * fScale + pad * 2;
+            const sArg = fScale > 1 ? `, scale=${fScale}` : '';
+            const compiledExpr = compileTemplateToMicroPython(layer.text);
+            body.push(`        try:`);
+            body.push(`            _txt_${v}_${idx} = str(${compiledExpr})[:48]`);
+            body.push(`        except Exception:`);
+            body.push(`            _txt_${v}_${idx} = ""`);
+            body.push(`        if _txt_${v}_${idx}:`);
+            body.push(`            _tx_${v}_${idx} = max(0, min(max(0, ${imgOut}.width() - ${charW}), int(${Math.round(layer.x)} * _sx_${v})))`);
+            body.push(`            _ty_${v}_${idx} = max(0, min(max(0, ${imgOut}.height() - ${10 * fScale}), int(${Math.round(layer.y)} * _sy_${v})))`);
+            if (!layer.bgTransparent) {
+              body.push(`            _tw_${v}_${idx} = min(${imgOut}.width() - max(0, _tx_${v}_${idx} - ${pad}), len(_txt_${v}_${idx}) * ${charW} + ${pad * 2})`);
+              body.push(`            ${imgOut}.draw_rectangle(max(0, _tx_${v}_${idx} - ${pad}), max(0, _ty_${v}_${idx} - ${Math.max(1, Math.floor(pad / 2))}), max(1, _tw_${v}_${idx}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+            }
+            body.push(`            ${imgOut}.draw_string(_tx_${v}_${idx}, _ty_${v}_${idx}, _txt_${v}_${idx}, color=(${tr}, ${tg}, ${tb})${sArg})`);
+            if (layer.fontWeight === 'bold') {
+              body.push(`            ${imgOut}.draw_string(min(${imgOut}.width() - 1, _tx_${v}_${idx} + 1), _ty_${v}_${idx}, _txt_${v}_${idx}, color=(${tr}, ${tg}, ${tb})${sArg})`);
+            }
+          }
+        });
+        if (!emittedDraw) {
+          body.push(`        pass`);
         }
         break;
       }
@@ -2372,6 +2588,15 @@ export function compileFlowGraphToMicroPython(
     };
   }
 
+  const hasDisplayOverlay = nodes.some(
+    (n) => n.type === 'lcd_display' || n.type === 'osd_annotator' || n.type === 'custom_drawing'
+  );
+  if (hasDisplayOverlay && hasBlockingFrameSource) {
+    lines.push('    try:');
+    lines.push('        sensor.flush()');
+    lines.push('    except Exception:');
+    lines.push('        pass');
+  }
   if (!hasBlockingFrameSource) {
     lines.push('    time.sleep_ms(10)');
   }

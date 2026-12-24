@@ -41,6 +41,10 @@ import {
 import { NODE_LIBRARY_CATALOG, NodeTemplate } from '../data/nodeCatalog';
 import { resolveLcdHexColor } from '../hardware/st7735TwinRenderer';
 import {
+  parseCustomDrawingLayers,
+  renderCustomDrawingLayers,
+} from '../drawing/customDrawingTypes';
+import {
   PORT_TYPE_META,
   PORT_TYPE_ORDER,
   PortDataType,
@@ -153,6 +157,7 @@ function renderHeaderIcon(type: string) {
       return <GitBranch className={cls} />;
     case 'lcd_display':
     case 'osd_annotator':
+    case 'custom_drawing':
       return <Monitor className={cls} />;
     case 'sd_card_storage':
     case 'sd_card_mount':
@@ -307,7 +312,10 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
       if (customText) {
         const textX = Number(node.params.textX ?? 4);
         const textY = Number(node.params.textY ?? 4);
-        ctx.font = '600 9px "JetBrains Mono", monospace';
+        const fontScale = Math.max(1, Math.min(4, Math.round(Number(node.params.fontSize ?? 1) || 1)));
+        const fontPx = Math.min(34, 9 * fontScale);
+        const lineH = Math.round(fontPx * 1.22);
+        ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         customText
@@ -315,10 +323,10 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
           .slice(0, 5)
           .forEach((line, idx) => {
             const dx = padX + textX * scaleX;
-            const dy = padY + (textY + idx * 12) * scaleY;
+            const dy = padY + (textY + idx * 12 * fontScale) * scaleY;
             const tw = Math.ceil(ctx.measureText(line).width);
             ctx.fillStyle = bgCss;
-            ctx.fillRect(Math.max(padX, dx - 2), Math.max(padY, dy - 1), tw + 4, 11);
+            ctx.fillRect(Math.max(padX, dx - 2), Math.max(padY, dy - 1), tw + 4, lineH);
             ctx.fillStyle = textCss;
             ctx.fillText(line, dx, dy);
           });
@@ -343,6 +351,24 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
 
       ctx.strokeStyle = '#64748B';
       ctx.strokeRect(padX - 0.5, padY - 0.5, innerW + 1, innerH + 1);
+      return;
+    }
+
+    if (node.type === 'custom_drawing') {
+      const cw = Math.max(40, Number(node.params.canvasWidth ?? 160) || 160);
+      const ch = Math.max(40, Number(node.params.canvasHeight ?? 80) || 80);
+      const bgTransparent = Boolean(node.params.bgTransparent);
+      const bgCss = resolveLcdHexColor(node.params.bgColor, '#0B0F17');
+      ctx.fillStyle = bgTransparent ? '#0E1218' : bgCss;
+      ctx.fillRect(0, 0, w, h);
+      if (hasUpstreamImage && hasLiveVideo && liveFrameCanvas) {
+        ctx.drawImage(liveFrameCanvas, 0, 0, w, h);
+      }
+      const parsedLayers = parseCustomDrawingLayers(node.params.layersJson);
+      renderCustomDrawingLayers(ctx, cw, ch, w, h, parsedLayers, {
+        drawSampleWhenEmpty: false,
+        sampleCtx: { label: '', value: 0, score: 0, fps: 0, count: 0, boxes: [], keypoints: [] },
+      });
       return;
     }
 
@@ -1358,7 +1384,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         {nodes.map((node) => {
           const theme = THEME_STYLES[node.theme] ?? THEME_STYLES.sky;
           const isSelected = selectedNodeId === node.id;
-          const isDisplayNode = node.type === 'lcd_display';
+          const isDisplayNode = node.type === 'lcd_display' || node.type === 'custom_drawing';
           const canRenderImagePreview =
             Boolean(node.hasPreview) &&
             (isDisplayNode || node.outputs.some((p) => p.dataType === 'image'));

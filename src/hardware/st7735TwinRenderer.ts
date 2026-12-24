@@ -1,4 +1,8 @@
 import { ConnectionMode, FlowEdge, FlowNode, LiveFrameStats } from '../types/studio';
+import {
+  parseCustomDrawingLayers,
+  renderCustomDrawingLayers,
+} from '../drawing/customDrawingTypes';
 
 export interface St7735RenderInput {
   nodes: FlowNode[];
@@ -307,7 +311,7 @@ export function renderSt7735DigitalTwin(
     }
     ctx.drawImage(input.liveFrameCanvas, sx, sy, sw, sh, 0, 0, 160, 80);
     ctx.restore();
-  } else if (hasCameraSource && !customText && imageChain.every((n) => n.type !== 'osd_annotator')) {
+  } else if (hasCameraSource && !customText && imageChain.every((n) => n.type !== 'osd_annotator' && n.type !== 'custom_drawing')) {
     // Camera wired to LCD, awaiting live USB stream (clean dark viewfinder grid, no fake photo)
     ctx.strokeStyle = '#1E293B';
     ctx.lineWidth = 1;
@@ -371,6 +375,41 @@ export function renderSt7735DigitalTwin(
         ctx.lineTo(80.5, 45);
         ctx.stroke();
       }
+    } else if (up.type === 'custom_drawing') {
+      const cw = Math.max(40, Number(up.params.canvasWidth ?? 160) || 160);
+      const ch = Math.max(40, Number(up.params.canvasHeight ?? 80) || 80);
+      const cdBgTransparent = Boolean(up.params.bgTransparent);
+      if (!streamingCamera && !cdBgTransparent) {
+        ctx.fillStyle = resolveLcdHexColor(up.params.bgColor, '#000000');
+        ctx.fillRect(0, 0, 160, 80);
+      }
+      const lblEdge = input.edges.find(
+        (e) => e.targetNodeId === up.id && e.targetPortId === 'label'
+      );
+      const lblNode = lblEdge ? nodeMap.get(lblEdge.sourceNodeId) ?? null : null;
+      const lblVal = lblNode
+        ? resolveDynamicSignalLabel(lblNode, input.pinLiveValues, input.latestReplLine)
+        : '';
+      const valEdge = input.edges.find(
+        (e) => e.targetNodeId === up.id && e.targetPortId === 'value'
+      );
+      const valNode = valEdge ? nodeMap.get(valEdge.sourceNodeId) ?? null : null;
+      const rawVal = valNode
+        ? parseFloat(resolveDynamicSignalLabel(valNode, input.pinLiveValues, input.latestReplLine))
+        : 0;
+      const parsedLayers = parseCustomDrawingLayers(up.params.layersJson);
+      renderCustomDrawingLayers(ctx, cw, ch, 160, 80, parsedLayers, {
+        drawSampleWhenEmpty: false,
+        sampleCtx: {
+          label: lblVal,
+          value: Number.isFinite(rawVal) ? rawVal : 0,
+          score: Number.isFinite(rawVal) ? rawVal : 0,
+          fps: input.frameStats.fps > 0 ? input.frameStats.fps : 0,
+          count: 0,
+          boxes: [],
+          keypoints: [],
+        },
+      });
     }
   }
 
@@ -382,15 +421,21 @@ export function renderSt7735DigitalTwin(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
 
+  const lcdFontScale = Math.max(1, Math.min(4, Math.round(Number(lcdNode.params.fontSize ?? 1) || 1)));
+  const mainFontPx = Math.min(40, 10 * lcdFontScale);
+  const ovrFontPx = Math.min(36, 9 * lcdFontScale);
+  const mainLineH = Math.round(mainFontPx * 1.2);
+  const ovrLineH = Math.round(ovrFontPx * 1.22);
+
   if (customText) {
     const lines = customText.split(/\\n|\r?\n/);
-    ctx.font = 'bold 10px "JetBrains Mono", monospace';
+    ctx.font = `bold ${mainFontPx}px "JetBrains Mono", monospace`;
     lines.slice(0, 6).forEach((rawLine, idx) => {
       const line = rawLine.slice(0, 24);
-      const ly = textY + idx * 12;
+      const ly = textY + idx * mainLineH;
       const tw = Math.ceil(ctx.measureText(line).width);
       ctx.fillStyle = bgColor;
-      ctx.fillRect(Math.max(0, textX - 2), Math.max(0, ly - 1), tw + 4, 12);
+      ctx.fillRect(Math.max(0, textX - 2), Math.max(0, ly - 1), tw + 4, mainLineH);
       ctx.fillStyle = textColor;
       ctx.fillText(line, textX, ly);
     });
@@ -398,11 +443,13 @@ export function renderSt7735DigitalTwin(
 
   if (overlayText) {
     const ovrLine = overlayText.slice(0, 24);
-    const yPos = customText ? Math.min(66, textY + customText.split(/\\n|\r?\n/).slice(0, 6).length * 12 + 2) : textY;
-    ctx.font = 'bold 9px "JetBrains Mono", monospace';
+    const yPos = customText
+      ? Math.min(Math.max(0, 80 - ovrLineH), textY + customText.split(/\\n|\r?\n/).slice(0, 6).length * mainLineH + 2)
+      : textY;
+    ctx.font = `bold ${ovrFontPx}px "JetBrains Mono", monospace`;
     const tw = Math.ceil(ctx.measureText(ovrLine).width);
     ctx.fillStyle = bgColor;
-    ctx.fillRect(Math.max(0, textX - 2), Math.max(0, yPos - 1), tw + 4, 11);
+    ctx.fillRect(Math.max(0, textX - 2), Math.max(0, yPos - 1), tw + 4, ovrLineH);
     ctx.fillStyle = textColor;
     ctx.fillText(ovrLine, textX, yPos);
   }
@@ -413,7 +460,7 @@ export function renderSt7735DigitalTwin(
   else if (hasCameraSource) parts.push('CAM WIRED');
   if (customText) parts.push(`TXT "${customText.slice(0, 14)}"`);
   if (overlayText) parts.push(`OVR ${overlayText.slice(0, 14)}`);
-  if (!hasCameraSource && !customText && !overlayText && !imageChain.some((n) => n.type === 'osd_annotator')) {
+  if (!hasCameraSource && !customText && !overlayText && !imageChain.some((n) => n.type === 'osd_annotator' || n.type === 'custom_drawing')) {
     ctx.fillStyle = '#94A3B8';
     ctx.font = '8.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';

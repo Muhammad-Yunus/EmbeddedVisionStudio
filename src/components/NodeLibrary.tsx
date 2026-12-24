@@ -145,6 +145,7 @@ function getNodeIcon(type: string) {
     case 'lcd_display':
       return <Monitor className={cls} />;
     case 'osd_annotator':
+    case 'custom_drawing':
       return <Type className={cls} />;
     case 'sd_card_storage':
     case 'sd_card_mount':

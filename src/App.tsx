@@ -419,7 +419,7 @@ export default function App() {
   // Double-buffered USB frame staging queue: USB bulk reader writes latest decoded frame here,
   // decoupled rAF presenter renders smoothly without blocking Web Serial reads.
   const bufferedUsbFrameRef = useRef<DecodedOpenMVFrame | null>(null);
-  const lastDeployedModelDirRef = useRef<string>('/sd');
+  const lastDeployedModelDirRef = useRef<string>('');
 
   // === Real Camera Processing Controls ===
   const [thresholdGain, setThresholdGain] = useState<number>(52);
@@ -2624,10 +2624,11 @@ export default function App() {
     async (
       artifact: CompiledTfliteArtifact,
       onProgress: (pct: number, stage: string) => void
-    ) => {
+    ): Promise<{ ok: boolean; modelPath: string; labelsPath: string; syncModelPath: string; syncLabelsPath: string; hasSd: boolean; error?: string }> => {
       if (connectionMode !== 'openmv-vcp' && connectionMode !== 'micropython-repl') {
-        appendLog('system', 'Connect WeAct STM32H743 via OpenMV USB VCP or MicroPython REPL before deploying .tflite.', 'error');
-        return;
+        const error = 'Connect WeAct STM32H743 via OpenMV USB VCP or MicroPython REPL before deploying .tflite.';
+        appendLog('system', error, 'error');
+        return { ok: false, modelPath: '', labelsPath: '', syncModelPath: '', syncLabelsPath: '', hasSd: false, error };
       }
       setIsIoBusy(true);
       setIsDeploying(true);
@@ -2635,11 +2636,16 @@ export default function App() {
       try {
         onProgress(2, 'Checking STM32H743 storage (/sd vs internal flash)...');
         const dirProbe = await resolveWritableStorageDirHardware(serialDriverRef.current);
-        const targetDir = dirProbe.ok && dirProbe.dir ? dirProbe.dir.replace(/\/+$/, '') : '';
-        lastDeployedModelDirRef.current = targetDir;
+        const hasSd = Boolean(dirProbe.ok && dirProbe.hasSd);
+        const targetDir = hasSd ? '/sd' : (dirProbe.ok && dirProbe.dir ? dirProbe.dir.replace(/\/+$/, '') : '');
+        const syncDir = hasSd ? '/sd' : '';
+        lastDeployedModelDirRef.current = syncDir;
         const prefix = targetDir ? `${targetDir}/` : '';
         const modelPath = `${prefix}${artifact.filename}`;
         const labelsPath = `${prefix}labels.txt`;
+        const syncPrefix = syncDir ? `${syncDir}/` : '';
+        const syncModelPath = `${syncPrefix}${artifact.filename}`;
+        const syncLabelsPath = `${syncPrefix}labels.txt`;
 
         onProgress(5, `Writing ${modelPath} (${(artifact.bytes.length / 1024).toFixed(1)} KB)...`);
         const resModel = await deployBinaryFileHardware(
@@ -2649,8 +2655,9 @@ export default function App() {
           (pct) => onProgress(Math.round(pct * 0.85), `Flashing ${modelPath} (${pct}%)...`)
         );
         if (!resModel.ok) {
-          appendLog('system', `Failed writing ${modelPath}: ${resModel.error ?? 'Unknown error'}`, 'error');
-          return;
+          const error = resModel.error ?? 'Unknown error';
+          appendLog('system', `Failed writing ${modelPath}: ${error}`, 'error');
+          return { ok: false, modelPath, labelsPath, syncModelPath, syncLabelsPath, hasSd, error };
         }
         onProgress(90, `Writing ${labelsPath}...`);
         const labelsBytes = new TextEncoder().encode(artifact.labelsText);
@@ -2661,17 +2668,21 @@ export default function App() {
           (pct) => onProgress(90 + Math.round(pct * 0.1), `Finalizing ${labelsPath}...`)
         );
         if (!resLabels.ok) {
-          appendLog('system', `Model written, but ${labelsPath} failed: ${resLabels.error ?? 'Unknown error'}`, 'error');
-          return;
+          const error = resLabels.error ?? 'Unknown error';
+          appendLog('system', `Model written, but ${labelsPath} failed: ${error}`, 'error');
+          return { ok: false, modelPath, labelsPath, syncModelPath, syncLabelsPath, hasSd, error };
         }
-        onProgress(100, `Deployed ${modelPath} + ${labelsPath}`);
+        onProgress(100, `Deployed ${syncModelPath} + ${syncLabelsPath}`);
         appendLog(
           'system',
-          `Deployed ${modelPath} (${resModel.bytesWritten} B) and ${labelsPath} (${resLabels.bytesWritten} B) to WeAct STM32H743 ${dirProbe.hasSd ? 'MicroSD (/sd)' : 'internal flash'}.`,
+          `Deployed ${modelPath} (${resModel.bytesWritten} B) and ${labelsPath} (${resLabels.bytesWritten} B) to WeAct STM32H743 ${hasSd ? 'MicroSD (/sd/)' : 'internal Flash Root'}. Node path: ${syncModelPath} / ${syncLabelsPath}.`,
           'success'
         );
+        return { ok: true, modelPath, labelsPath, syncModelPath, syncLabelsPath, hasSd };
       } catch (err) {
-        appendLog('system', `TFLite hardware deploy failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+        const error = err instanceof Error ? err.message : String(err);
+        appendLog('system', `TFLite hardware deploy failed: ${error}`, 'error');
+        return { ok: false, modelPath: '', labelsPath: '', syncModelPath: '', syncLabelsPath: '', hasSd: false, error };
       } finally {
         controlsRef.current.isDeploying = false;
         setIsDeploying(false);
