@@ -268,6 +268,32 @@ export async function fetchModelWorkspaceLog(
   );
 }
 
+export async function renameModelWorkspaceProject(
+  task: MlTaskType,
+  oldSlug: string,
+  newName: string,
+  newSlug?: string
+): Promise<ModelWorkspaceSummary> {
+  const safeOldSlug = slugifyModelProjectName(oldSlug);
+  const safeNewSlug = slugifyModelProjectName(newSlug || newName);
+  if (!safeOldSlug || !safeNewSlug) {
+    throw new Error('Invalid project folder name. Use letters, numbers, underscores, or hyphens.');
+  }
+  const data = await fetchJsonWithTimeout<{ project: ModelWorkspaceSummary }>(
+    `/api/model-workspace/${encodeURIComponent(task)}/${encodeURIComponent(safeOldSlug)}/rename`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: newName.trim() || safeNewSlug,
+        newSlug: safeNewSlug,
+      }),
+    },
+    15000
+  );
+  return data.project;
+}
+
 export async function deleteModelWorkspaceProject(
   task: MlTaskType,
   slug: string

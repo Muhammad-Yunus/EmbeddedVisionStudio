@@ -41,6 +41,7 @@ import {
   loadWorkspaceProject,
   normalizeTaskType,
   readWorkspaceProjectLog,
+  renameWorkspaceProject,
   sanitizeProjectSlug,
   saveWorkspaceProject,
   WorkspaceValidationError,
@@ -1053,6 +1054,35 @@ async function startServer() {
   // Server-Side Filesystem ML Model Workspace API (/api/model-workspace)
   // Stores real datasets, annotations, configs, logs & .tflite under model_workspace/<task>/<slug>/
   // =========================================================================
+  app.patch('/api/model-workspace/:task/:slug/rename', (req: Request, res: Response) => {
+    try {
+      const task = normalizeTaskType(req.params.task);
+      const slug = sanitizeProjectSlug(req.params.slug);
+      if (!task || !slug) {
+        sendApiError(req, res, 400, 'Invalid task type or project folder slug.');
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawName = typeof body.name === 'string' ? body.name : '';
+      const rawNewSlug = typeof body.newSlug === 'string' ? body.newSlug : undefined;
+      if (!rawName.trim() && !(rawNewSlug && rawNewSlug.trim())) {
+        sendApiError(req, res, 400, 'New project name is required.');
+        return;
+      }
+      const project = renameWorkspaceProject(task, slug, rawName, rawNewSlug);
+      res.json({ project });
+    } catch (err) {
+      const status = err instanceof WorkspaceValidationError ? err.status : 500;
+      sendApiError(
+        req,
+        res,
+        status,
+        `Failed to rename model project: ${err instanceof Error ? err.message : String(err)}`,
+        err
+      );
+    }
+  });
+
   app.get('/api/model-workspace', (req: Request, res: Response) => {
     try {
       const rawTask = typeof req.query.task === 'string' ? req.query.task : '';

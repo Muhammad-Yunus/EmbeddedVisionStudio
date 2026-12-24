@@ -30,6 +30,9 @@ import {
   FolderOpen,
   HardDrive,
   Save,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   BoundingBox,
@@ -65,6 +68,7 @@ import {
   listModelWorkspaceProjects,
   loadModelWorkspaceProject,
   ModelWorkspaceSummary,
+  renameModelWorkspaceProject,
   saveModelWorkspaceProject,
   slugifyModelProjectName,
 } from '../api/modelWorkspaceApi';
@@ -345,6 +349,12 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
   const [activeWorkspaceSlug, setActiveWorkspaceSlug] = useState<string | null>(null);
   const [activeWorkspaceName, setActiveWorkspaceName] = useState<string>('default_project');
   const [workspaceNotice, setWorkspaceNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isHeaderRenaming, setIsHeaderRenaming] = useState(false);
+  const [headerRenameValue, setHeaderRenameValue] = useState('');
+
+  useEffect(() => {
+    setIsHeaderRenaming(false);
+  }, [task]);
 
   useEffect(() => {
     if (suppressDirtyRef.current) {
@@ -500,6 +510,95 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     },
     [task]
   );
+
+  const handleRenameWorkspaceProject = useCallback(
+    async (
+      targetTask: MlTaskType,
+      oldSlug: string,
+      newName: string,
+      newSlug: string
+    ): Promise<boolean> => {
+      if (workspaceBusyRef.current) return false;
+      const safeNewSlug = slugifyModelProjectName(newSlug || newName);
+      if (!safeNewSlug) {
+        setWorkspaceNotice({ ok: false, text: 'Invalid project name. Use letters, numbers, underscores, or hyphens.' });
+        return false;
+      }
+      const trimmedName = newName.trim() || safeNewSlug;
+      workspaceBusyRef.current = true;
+      setWorkspaceBusy(true);
+      setWorkspaceNotice(null);
+      try {
+        const renamed = await renameModelWorkspaceProject(targetTask, oldSlug, trimmedName, safeNewSlug);
+        if (targetTask === task && oldSlug === activeWorkspaceSlug) {
+          setActiveWorkspaceSlug(renamed.slug);
+          setActiveWorkspaceName(renamed.name);
+        }
+        setWorkspaceNotice({ ok: true, text: `Renamed to ${renamed.relativePath}/` });
+        onLog(
+          'system',
+          `Renamed ML project model_workspace/${TASK_FOLDER_NAMES[targetTask]}/${oldSlug}/ -> ${renamed.relativePath}/`,
+          'success'
+        );
+        await refreshWorkspaceList();
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWorkspaceNotice({ ok: false, text: msg });
+        onLog('system', `Rename project failed: ${msg}`, 'error');
+        return false;
+      } finally {
+        workspaceBusyRef.current = false;
+        setWorkspaceBusy(false);
+      }
+    },
+    [task, activeWorkspaceSlug, onLog, refreshWorkspaceList]
+  );
+
+  const handleStartHeaderRename = useCallback(() => {
+    setHeaderRenameValue(activeWorkspaceSlug ?? (activeWorkspaceName || ''));
+    setIsHeaderRenaming(true);
+    setWorkspaceNotice(null);
+  }, [activeWorkspaceSlug, activeWorkspaceName]);
+
+  const handleCommitHeaderRename = useCallback(async () => {
+    const trimmed = headerRenameValue.trim();
+    const nextSlug = slugifyModelProjectName(trimmed);
+    if (!nextSlug) {
+      setWorkspaceNotice({ ok: false, text: 'Invalid project name. Use letters, numbers, underscores, or hyphens.' });
+      return;
+    }
+    const existsOnDisk = Boolean(
+      activeWorkspaceSlug &&
+        workspaceProjects.some((p) => p.task === task && p.slug === activeWorkspaceSlug)
+    );
+    if (existsOnDisk && activeWorkspaceSlug) {
+      if (nextSlug === activeWorkspaceSlug && trimmed === activeWorkspaceName) {
+        setIsHeaderRenaming(false);
+        return;
+      }
+      const ok = await handleRenameWorkspaceProject(task, activeWorkspaceSlug, trimmed, nextSlug);
+      if (ok) {
+        setIsHeaderRenaming(false);
+      }
+    } else {
+      setActiveWorkspaceSlug(nextSlug);
+      setActiveWorkspaceName(trimmed || nextSlug);
+      setIsHeaderRenaming(false);
+      setIsWorkspaceDirty(true);
+      setWorkspaceNotice({
+        ok: true,
+        text: `Set project path: model_workspace/${TASK_FOLDER_NAMES[task]}/${nextSlug}/ (unsaved)`,
+      });
+    }
+  }, [
+    headerRenameValue,
+    activeWorkspaceSlug,
+    activeWorkspaceName,
+    workspaceProjects,
+    task,
+    handleRenameWorkspaceProject,
+  ]);
 
   const handleDeleteWorkspaceProject = useCallback(
     async (delTask: MlTaskType, slug: string) => {
@@ -1659,10 +1758,62 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
       <div className="shrink-0 bg-[#FBF9F1] border-b border-[#E6E0D2] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <HardDrive className="w-3.5 h-3.5 text-[#9A6B0A] shrink-0" />
-          <span className="text-[11px] font-mono text-[#4B5563] truncate">
-            model_workspace/{TASK_FOLDER_NAMES[task]}/
-            <strong className="text-[#1F2328]">{activeWorkspaceSlug ?? '(unsaved)'}</strong>
-          </span>
+          <div className="flex items-center gap-1 min-w-0 text-[11px] font-mono text-[#4B5563]">
+            <span className="truncate shrink-0">
+              model_workspace/{TASK_FOLDER_NAMES[task]}/
+            </span>
+            {isHeaderRenaming ? (
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="text"
+                  autoFocus
+                  value={headerRenameValue}
+                  disabled={workspaceBusy}
+                  onChange={(e) => setHeaderRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCommitHeaderRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setIsHeaderRenaming(false);
+                    }
+                  }}
+                  placeholder="project_name"
+                  className="px-1.5 py-0.5 w-[180px] sm:w-[220px] rounded border border-[#D9B126] bg-white text-[11px] font-mono font-semibold text-[#1F2328] focus:outline-none focus:ring-2 focus:ring-[#F3CC38]/50"
+                />
+                <button
+                  type="button"
+                  disabled={workspaceBusy}
+                  onClick={() => void handleCommitHeaderRename()}
+                  className="p-0.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white"
+                  title="Save project name (Enter)"
+                >
+                  <Check className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={workspaceBusy}
+                  onClick={() => setIsHeaderRenaming(false)}
+                  className="p-0.5 rounded border border-[#DCD6C8] bg-white hover:bg-[#F4F0E6] text-[#4B5563]"
+                  title="Cancel rename (Esc)"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={workspaceBusy}
+                onClick={handleStartHeaderRename}
+                className="group inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-transparent hover:border-[#E5CD7B] hover:bg-[#FEF6D0]/70 text-[#1F2328] font-semibold truncate max-w-[260px] disabled:opacity-45 transition-colors"
+                title="Click to rename model project"
+              >
+                <span className="truncate">{activeWorkspaceSlug ?? '(unsaved)'}</span>
+                <Pencil className="w-2.5 h-2.5 text-[#9A6B0A] opacity-70 group-hover:opacity-100 shrink-0" />
+              </button>
+            )}
+          </div>
           {isWorkspaceDirty && (
             <span
               className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 shrink-0"
@@ -3317,6 +3468,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
         onLoadProject={handleLoadFromWorkspace}
         onSaveAs={handleSaveToWorkspace}
         onNewProject={handleNewWorkspaceProject}
+        onRenameProject={handleRenameWorkspaceProject}
         onDeleteProject={handleDeleteWorkspaceProject}
       />
     </div>

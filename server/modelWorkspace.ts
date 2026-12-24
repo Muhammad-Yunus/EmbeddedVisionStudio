@@ -854,6 +854,158 @@ export function readWorkspaceProjectLog(
   };
 }
 
+export function renameWorkspaceProject(
+  task: WorkspaceTaskType,
+  oldSlug: string,
+  newNameRaw: string,
+  newSlugRaw?: string
+): WorkspaceProjectSummary {
+  const src = resolveSafeProjectDir(task, oldSlug);
+  const srcMetaPath = path.join(src.projectDir, 'project.json');
+  if (!fs.existsSync(src.projectDir) || !fs.existsSync(srcMetaPath)) {
+    throw new WorkspaceValidationError(`Model workspace project not found: ${src.safeSlug}`, 404);
+  }
+  assertNotSymlink(src.projectDir, 'source project directory');
+  assertNotSymlink(srcMetaPath, 'source project.json');
+
+  const trimmedName = (newNameRaw ?? '').trim();
+  const targetSlugCandidate = (newSlugRaw ?? '').trim() || trimmedName;
+  if (
+    /[\\/]/.test(targetSlugCandidate) ||
+    targetSlugCandidate.includes('..')
+  ) {
+    throw new WorkspaceValidationError(
+      'Project name cannot contain path separators (/, \\) or "..".'
+    );
+  }
+  const safeNewSlug = sanitizeProjectSlug(targetSlugCandidate);
+  if (!safeNewSlug || safeNewSlug === '.' || safeNewSlug === '..') {
+    throw new WorkspaceValidationError(
+      'Invalid new project name. Use letters, numbers, underscores, or hyphens.'
+    );
+  }
+
+  const dst = resolveSafeProjectDir(task, safeNewSlug);
+  const safeDisplayName = (trimmedName || dst.safeSlug).slice(0, MAX_PROJECT_NAME_LEN);
+  const now = new Date().toISOString();
+  const taskRoot = path.resolve(MODEL_WORKSPACE_ROOT, src.taskDirName);
+
+  const isFolderRename = dst.safeSlug !== src.safeSlug;
+  if (isFolderRename) {
+    if (fs.existsSync(dst.projectDir)) {
+      throw new WorkspaceValidationError(
+        `A project folder named "${dst.safeSlug}" already exists in model_workspace/${src.taskDirName}/.`,
+        409
+      );
+    }
+    assertInsideRealRoot(src.projectDir, taskRoot);
+    assertInsideRealRoot(dst.projectDir, taskRoot);
+    fs.renameSync(src.projectDir, dst.projectDir);
+    assertNotSymlink(dst.projectDir, 'renamed project directory');
+    assertInsideRealRoot(dst.projectDir, taskRoot);
+  }
+
+  const dstMetaPath = path.join(dst.projectDir, 'project.json');
+  try {
+    assertNotSymlink(dstMetaPath, 'project.json');
+    const meta = JSON.parse(fs.readFileSync(dstMetaPath, 'utf8')) as Record<string, unknown>;
+    meta.slug = dst.safeSlug;
+    meta.name = safeDisplayName;
+    meta.relativePath = dst.relativePath;
+    meta.updatedAt = now;
+    atomicWriteFile(dstMetaPath, JSON.stringify(meta, null, 2));
+
+    // Update header lines in logs/build.log while preserving epoch/evaluation history
+    const logTxtPath = path.join(dst.projectDir, 'logs', 'build.log');
+    if (fs.existsSync(logTxtPath)) {
+      try {
+        assertNotSymlink(logTxtPath, 'build.log');
+        assertInsideRealRoot(logTxtPath, dst.projectDir);
+        const existingLog = fs.readFileSync(logTxtPath, 'utf8');
+        const updatedLog = existingLog
+          .replace(/^Project\s*:.*$/m, `Project   : ${safeDisplayName} (${dst.safeSlug})`)
+          .replace(/^Task Dir\s*:.*$/m, `Task Dir  : ${dst.relativePath}`)
+          .replace(/^Updated\s*:.*$/m, `Updated   : ${now}`);
+        atomicWriteFile(logTxtPath, updatedLog);
+      } catch (logErr) {
+        wsLog('warn', 'build_log_rename_update_skipped', {
+          relativePath: dst.relativePath,
+          err: logErr instanceof Error ? logErr.message : String(logErr),
+        });
+      }
+    }
+
+    const modelsDir = path.join(dst.projectDir, 'models');
+    const profilePath = path.join(modelsDir, 'profile.json');
+    let hasTrainedModel = false;
+    let modelFilename: string | null = null;
+    let modelBytes = 0;
+    if (fs.existsSync(profilePath)) {
+      try {
+        assertNotSymlink(profilePath, 'profile.json');
+        const prof = JSON.parse(fs.readFileSync(profilePath, 'utf8')) as Record<string, unknown>;
+        const candidate =
+          typeof prof.filename === 'string' ? sanitizeTfliteFilename(prof.filename) : 'trained.tflite';
+        const binPath = path.join(modelsDir, candidate);
+        if (fs.existsSync(binPath)) {
+          assertNotSymlink(binPath, 'model binary');
+          hasTrainedModel = true;
+          modelFilename = candidate;
+          modelBytes = fs.statSync(binPath).size;
+        }
+      } catch {
+        // ignore corrupt profile
+      }
+    }
+
+    const evalObj =
+      meta.evaluation && typeof meta.evaluation === 'object'
+        ? (meta.evaluation as Record<string, unknown>)
+        : null;
+
+    wsLog('info', 'project_renamed', {
+      from: src.relativePath,
+      to: dst.relativePath,
+      name: safeDisplayName,
+    });
+
+    return {
+      task,
+      taskDir: dst.taskDirName,
+      slug: dst.safeSlug,
+      name: safeDisplayName,
+      relativePath: dst.relativePath,
+      sampleCount: Number(meta.sampleCount ?? 0) || 0,
+      classCount: Number(meta.classCount ?? 0) || 0,
+      hasTrainedModel,
+      modelFilename,
+      modelBytes,
+      epochsCompleted: Number(meta.epochsCompleted ?? 0) || 0,
+      primaryMetricName:
+        evalObj && typeof evalObj.primaryMetricName === 'string' ? evalObj.primaryMetricName : null,
+      primaryMetricValue:
+        evalObj && typeof evalObj.primaryMetricValue === 'number' ? evalObj.primaryMetricValue : null,
+      createdAt: typeof meta.createdAt === 'string' ? meta.createdAt : now,
+      updatedAt: now,
+    };
+  } catch (err) {
+    if (isFolderRename) {
+      try {
+        if (fs.existsSync(dst.projectDir) && !fs.existsSync(src.projectDir)) {
+          fs.renameSync(dst.projectDir, src.projectDir);
+        }
+      } catch (rbErr) {
+        wsLog('error', 'project_rename_rollback_failed', {
+          from: dst.relativePath,
+          to: src.relativePath,
+          err: rbErr instanceof Error ? rbErr.message : String(rbErr),
+        });
+      }
+    }
+    throw err;
+  }
+}
+
 export function deleteWorkspaceProject(task: WorkspaceTaskType, slug: string): boolean {
   const { projectDir, relativePath } = resolveSafeProjectDir(task, slug);
   if (!fs.existsSync(projectDir)) return false;
