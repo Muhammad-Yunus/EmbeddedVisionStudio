@@ -2299,6 +2299,12 @@ export function compileFlowGraphToMicroPython(
         });
         if (!emittedDraw) {
           body.push(`        pass`);
+        } else if (hasBlockingFrameSource) {
+          body.push(`        if ${imgOut} is not draw_canvas_${v}:`);
+          body.push(`            try:`);
+          body.push(`                sensor.flush()`);
+          body.push(`            except Exception:`);
+          body.push(`                pass`);
         }
         break;
       }
