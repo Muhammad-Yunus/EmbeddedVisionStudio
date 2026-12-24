@@ -383,19 +383,28 @@ export function renderSt7735DigitalTwin(
   ctx.textBaseline = 'top';
 
   if (customText) {
-    const lines = customText.split('\\n');
+    const lines = customText.split(/\\n|\r?\n/);
     ctx.font = 'bold 10px "JetBrains Mono", monospace';
-    ctx.fillStyle = textColor;
-    lines.slice(0, 6).forEach((line, idx) => {
-      ctx.fillText(line.slice(0, 24), textX, textY + idx * 12);
+    lines.slice(0, 6).forEach((rawLine, idx) => {
+      const line = rawLine.slice(0, 24);
+      const ly = textY + idx * 12;
+      const tw = Math.ceil(ctx.measureText(line).width);
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(Math.max(0, textX - 2), Math.max(0, ly - 1), tw + 4, 12);
+      ctx.fillStyle = textColor;
+      ctx.fillText(line, textX, ly);
     });
   }
 
   if (overlayText) {
-    const yPos = customText ? Math.min(66, textY + 14) : 2;
+    const ovrLine = overlayText.slice(0, 24);
+    const yPos = customText ? Math.min(66, textY + customText.split(/\\n|\r?\n/).slice(0, 6).length * 12 + 2) : textY;
     ctx.font = 'bold 9px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#FFFF00';
-    ctx.fillText(overlayText.slice(0, 24), 2, yPos);
+    const tw = Math.ceil(ctx.measureText(ovrLine).width);
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(Math.max(0, textX - 2), Math.max(0, yPos - 1), tw + 4, 11);
+    ctx.fillStyle = textColor;
+    ctx.fillText(ovrLine, textX, yPos);
   }
 
   // Build concise status string for tooltip / zoomed inspector

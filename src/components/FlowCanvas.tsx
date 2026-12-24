@@ -307,7 +307,6 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
       if (customText) {
         const textX = Number(node.params.textX ?? 4);
         const textY = Number(node.params.textY ?? 4);
-        ctx.fillStyle = textCss;
         ctx.font = '600 9px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
@@ -315,7 +314,13 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
           .split(/\\n|\r?\n/)
           .slice(0, 5)
           .forEach((line, idx) => {
-            ctx.fillText(line, padX + textX * scaleX, padY + (textY + idx * 12) * scaleY);
+            const dx = padX + textX * scaleX;
+            const dy = padY + (textY + idx * 12) * scaleY;
+            const tw = Math.ceil(ctx.measureText(line).width);
+            ctx.fillStyle = bgCss;
+            ctx.fillRect(Math.max(padX, dx - 2), Math.max(padY, dy - 1), tw + 4, 11);
+            ctx.fillStyle = textCss;
+            ctx.fillText(line, dx, dy);
           });
       } else if (drawShape === 'none' && !hasUpstreamImage) {
         ctx.fillStyle = '#94A3B8';
