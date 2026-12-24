@@ -181,6 +181,8 @@ function renderHeaderIcon(type: string) {
 
 interface NodeLivePreviewProps {
   node: FlowNode;
+  allNodes: FlowNode[];
+  allEdges: FlowEdge[];
   hasUpstreamImage: boolean;
   hasDetectionsInput?: boolean;
   liveFrameCanvas: HTMLCanvasElement | null;
@@ -196,8 +198,35 @@ const IMAGE_SOURCE_TYPES = new Set([
   'image_file_loader',
 ]);
 
+function collectUpstreamImageNodes(
+  startNodeId: string,
+  portId: string,
+  allNodes: FlowNode[],
+  allEdges: FlowEdge[]
+): FlowNode[] {
+  const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+  const visited = new Set<string>();
+  const ordered: FlowNode[] = [];
+  const dfs = (nid: string, requiredPort: string | null) => {
+    const incoming = allEdges.filter(
+      (e) => e.targetNodeId === nid && (requiredPort === null || e.targetPortId === requiredPort)
+    );
+    for (const edge of incoming) {
+      if (visited.has(edge.sourceNodeId)) continue;
+      visited.add(edge.sourceNodeId);
+      dfs(edge.sourceNodeId, null);
+      const src = nodeMap.get(edge.sourceNodeId);
+      if (src) ordered.push(src);
+    }
+  };
+  dfs(startNodeId, portId);
+  return ordered;
+}
+
 const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
   node,
+  allNodes,
+  allEdges,
   hasUpstreamImage,
   hasDetectionsInput = false,
   liveFrameCanvas,
@@ -309,6 +338,61 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
         ctx.restore();
       }
 
+      const upstreamChain = collectUpstreamImageNodes(node.id, 'image', allNodes, allEdges);
+      const hasUpstreamCustomDraw = upstreamChain.some(
+        (n) => n.type === 'custom_drawing' || n.type === 'osd_annotator' || n.type === 'counting_line'
+      );
+
+      // Render upstream wired visual overlay stages (custom_drawing, counting_line, osd_annotator)
+      if (hasUpstreamCustomDraw) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padX, padY, innerW, innerH);
+        ctx.clip();
+        ctx.translate(padX, padY);
+        for (const up of upstreamChain) {
+          if (up.type === 'counting_line') {
+            const x1 = (Number(up.params.x1 ?? 0) / 160) * innerW;
+            const y1 = (Number(up.params.y1 ?? 60) / 120) * innerH;
+            const x2 = (Number(up.params.x2 ?? 160) / 160) * innerW;
+            const y2 = (Number(up.params.y2 ?? 60) / 120) * innerH;
+            ctx.strokeStyle = '#FACC15';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          } else if (up.type === 'osd_annotator') {
+            const ox = Math.max(0, Math.min(innerW - 20, Number(up.params.x ?? 4) * scaleX));
+            const oy = Math.max(0, Math.min(innerH - 10, Number(up.params.y ?? 4) * scaleY));
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.font = 'bold 8px "JetBrains Mono", monospace';
+            ctx.fillStyle = '#FFFF00';
+            ctx.fillText(String(up.params.prefix ?? 'VAL:').slice(0, 18), ox, oy);
+            if (up.params.showCrosshair) {
+              ctx.strokeStyle = '#FFFFFF';
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(innerW / 2 - 5, innerH / 2);
+              ctx.lineTo(innerW / 2 + 5, innerH / 2);
+              ctx.moveTo(innerW / 2, innerH / 2 - 5);
+              ctx.lineTo(innerW / 2, innerH / 2 + 5);
+              ctx.stroke();
+            }
+          } else if (up.type === 'custom_drawing') {
+            const cw = Math.max(40, Number(up.params.canvasWidth ?? 160) || 160);
+            const ch = Math.max(40, Number(up.params.canvasHeight ?? 80) || 80);
+            const parsedLayers = parseCustomDrawingLayers(up.params.layersJson);
+            renderCustomDrawingLayers(ctx, cw, ch, innerW, innerH, parsedLayers, {
+              drawSampleWhenEmpty: false,
+              sampleCtx: { label: '', value: 0, score: 0, fps: 0, count: 0, boxes: [], keypoints: [] },
+            });
+          }
+        }
+        ctx.restore();
+      }
+
       if (customText) {
         const textX = Number(node.params.textX ?? 4);
         const textY = Number(node.params.textY ?? 4);
@@ -330,13 +414,13 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
             ctx.fillStyle = textCss;
             ctx.fillText(line, dx, dy);
           });
-      } else if (drawShape === 'none' && !hasUpstreamImage) {
+      } else if (drawShape === 'none' && !hasUpstreamImage && !hasUpstreamCustomDraw) {
         ctx.fillStyle = '#94A3B8';
         ctx.font = '500 8px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('ST7735 IDLE', w / 2, h / 2);
-      } else if (drawShape === 'none' && !hasLiveVideo) {
+      } else if (drawShape === 'none' && !hasLiveVideo && !hasUpstreamCustomDraw) {
         ctx.fillStyle = '#94A3B8';
         ctx.font = '500 8px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
@@ -467,7 +551,7 @@ const NodeLivePreview: React.FC<NodeLivePreviewProps> = ({
         ctx.stroke();
       }
     }
-  }, [node, hasUpstreamImage, hasDetectionsInput, liveFrameCanvas, frameVersion, stage, connectionMode]);
+  }, [node, allNodes, allEdges, hasUpstreamImage, hasDetectionsInput, liveFrameCanvas, frameVersion, stage, connectionMode]);
 
   return (
     <div
@@ -1617,6 +1701,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 {showNodePreviews && canRenderImagePreview && node.previewEnabled !== false && (
                   <NodeLivePreview
                     node={node}
+                    allNodes={nodes}
+                    allEdges={edges}
                     hasUpstreamImage={imageReachableNodeIds.has(node.id)}
                     hasDetectionsInput={
                       node.type === 'osd_annotator' &&

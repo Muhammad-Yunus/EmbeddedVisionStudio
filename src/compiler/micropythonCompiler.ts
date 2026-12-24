@@ -369,12 +369,31 @@ export function compileFlowGraphToMicroPython(
   const hasOutgoingEdge = (nodeId: string, portId: string): boolean =>
     (outPortConsumers.get(`${nodeId}:${portId}`) ?? 0) > 0;
 
+  let currentExecIndex = -1;
+  const execIndexById = new Map<string, number>();
+
+  const hasLaterConsumerOfSameSource = (nodeId: string, portId: string): boolean => {
+    const incoming = incomingByPort.get(`${nodeId}:${portId}`);
+    if (!incoming || incoming.length === 0) return false;
+    const srcEdge = incoming[incoming.length - 1];
+    const myIdx = execIndexById.get(nodeId) ?? currentExecIndex;
+    for (const e of edges) {
+      if (e.sourceNodeId !== srcEdge.sourceNodeId || e.sourcePortId !== srcEdge.sourcePortId) continue;
+      if (e.targetNodeId === nodeId && e.targetPortId === portId) continue;
+      const otherIdx = execIndexById.get(e.targetNodeId);
+      if (otherIdx === undefined || otherIdx > myIdx) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const pushMutatingImageRef = (
     nodeId: string,
     portId: string,
     targetVar: string,
     bodyLines: string[],
-    options?: { annotatedPortId?: string }
+    options?: { annotatedPortId?: string; allowInPlaceIfLastConsumer?: boolean }
   ): { imgExpr: string; canDrawExpr: string | null } => {
     const imgIn = resolveInput(nodeId, portId, 'None');
     if (imgIn === 'None') {
@@ -386,7 +405,10 @@ export function compileFlowGraphToMicroPython(
       bodyLines.push(`    ${targetVar} = None`);
       return { imgExpr: imgIn, canDrawExpr: 'False' };
     }
-    if (isInputPortShared(nodeId, portId)) {
+    const mustCopy = options?.allowInPlaceIfLastConsumer
+      ? hasLaterConsumerOfSameSource(nodeId, portId)
+      : isInputPortShared(nodeId, portId);
+    if (mustCopy) {
       const ownsFlag = `_owns_buf_${sanitizeIdent(nodeId)}`;
       bodyLines.push(`    ${ownsFlag} = False`);
       bodyLines.push(`    try:`);
@@ -410,6 +432,7 @@ export function compileFlowGraphToMicroPython(
   const imports = new Set<string>(['time', ...safeSwMods]);
   const execOrder = sortedNodeIds.length === nodes.length ? sortedNodeIds : nodes.map((n) => n.id);
   const orderedNodes = execOrder.map((id) => nodeById.get(id)!).filter(Boolean);
+  orderedNodes.forEach((n, idx) => execIndexById.set(n.id, idx));
 
   let needsCentroidHelper = false;
   let needsPolyHelper = false;
@@ -1200,7 +1223,9 @@ export function compileFlowGraphToMicroPython(
   lines.push('    clock.tick()');
   lines.push('    frame_idx += 1');
 
-  for (const node of orderedNodes) {
+  for (let _execIdx = 0; _execIdx < orderedNodes.length; _execIdx++) {
+    const node = orderedNodes[_execIdx];
+    currentExecIndex = _execIdx;
     const v = varNameById.get(node.id)!;
     const body: string[] = [`    # @node ${sanitizeComment(node.id)} [${sanitizeComment(node.type)}] — ${sanitizeComment(node.title)}`];
 
@@ -2107,6 +2132,7 @@ export function compileFlowGraphToMicroPython(
         }
         const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', imgOut, body, {
           annotatedPortId: 'image',
+          allowInPlaceIfLastConsumer: true,
         });
 
         body.push(`    if ${imgExpr} is None:`);
