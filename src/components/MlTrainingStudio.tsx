@@ -321,7 +321,7 @@ export const MlTrainingStudio: React.FC<MlTrainingStudioProps> = ({
     quantization: 'int8_cmsis_nn',
     perChannelWeights: true,
     calibrateWithDataset: true,
-    pruningSparsity: 0.15,
+    pruningSparsity: 0,
     inputDtype: 'int8',
     alignAxiCacheLines32B: true,
     loadToFb: true,

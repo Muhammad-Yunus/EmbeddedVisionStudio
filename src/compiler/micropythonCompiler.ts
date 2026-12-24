@@ -1306,11 +1306,11 @@ export function compileFlowGraphToMicroPython(
         body.push(`                _x, _y, _w, _h = _d.rect()`);
         body.push(`                _cx, _cy = _x + _w // 2, _y + _h // 2`);
         if (canDrawExpr === null) {
-          body.push(`                ${imgExpr}.draw_circle(_cx, _cy, max(6, _w // 2), color=(0, 255, 0))`);
+          body.push(`                ${imgExpr}.draw_rectangle(_x, _y, _w, _h, color=(0, 255, 0), thickness=1)`);
           body.push(`                ${imgExpr}.draw_string(_x, max(0, _y - 8), _lbl, color=(0, 255, 0))`);
         } else if (canDrawExpr !== 'False') {
           body.push(`                if ${canDrawExpr}:`);
-          body.push(`                    ${imgExpr}.draw_circle(_cx, _cy, max(6, _w // 2), color=(0, 255, 0))`);
+          body.push(`                    ${imgExpr}.draw_rectangle(_x, _y, _w, _h, color=(0, 255, 0), thickness=1)`);
           body.push(`                    ${imgExpr}.draw_string(_x, max(0, _y - 8), _lbl, color=(0, 255, 0))`);
         }
         body.push(`                ${detOut}.append({"label": _lbl, "cx": _cx, "cy": _cy, "rect": (_x, _y, _w, _h)})`);

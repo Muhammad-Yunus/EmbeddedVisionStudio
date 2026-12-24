@@ -1061,6 +1061,7 @@ export async function optimizeAndCompileForStm32H7(params: {
         nonZeroParams += pruned.length - zeroed + biasData.length;
 
         // Transpose to TFLite layout: Conv2D -> [cOut, kH, kW, cIn], Depthwise -> [1, kH, kW, cOut]
+        const origTflKernel = isDepthwise ? new Float32Array(kernelData) : transposeConv2dToOHWI(kernelData, kH, kW, cIn, cOut);
         const tflKernel = isDepthwise ? new Float32Array(pruned) : transposeConv2dToOHWI(pruned, kH, kW, cIn, cOut);
         const tflKernelShape = isDepthwise ? [1, kH, kW, cOut] : [cOut, kH, kW, cIn];
 
@@ -1074,8 +1075,13 @@ export async function optimizeAndCompileForStm32H7(params: {
             isDepthwise ? 'last' : 'first',
             optConfig.perChannelWeights
           );
-          totalSqErr += q.mse * tflKernel.length;
-          totalQuantWeights += tflKernel.length;
+          let layerSqErr = 0;
+          for (let i = 0; i < origTflKernel.length; i++) {
+            const diff = origTflKernel[i] - q.dequantFloat32[i];
+            layerSqErr += diff * diff;
+          }
+          totalSqErr += layerSqErr;
+          totalQuantWeights += origTflKernel.length;
 
           const wBuf = pushBuffer(q.qInt8);
           weightTensorIdx = tensors.length;
