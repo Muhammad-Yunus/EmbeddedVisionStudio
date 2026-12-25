@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Grid,
+  Layers,
   Minus,
   MousePointer2,
   Paintbrush,
@@ -24,6 +25,7 @@ import {
   DrawingFontWeight,
   DrawingLayer,
   DrawingLayerType,
+  DrawingSkeletonPreset,
   evaluateTemplatePreview,
   parseCustomDrawingLayers,
   renderCustomDrawingLayers,
@@ -306,6 +308,17 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
         thickness: 1,
         drawMode: 'corners',
       };
+    } else if (type === 'mask') {
+      created = {
+        id: createDrawingLayerId('msk'),
+        type: 'mask',
+        name: 'Segmentation Mask',
+        visible: true,
+        color: '#22D3EE',
+        opacity: 0.45,
+        threshold: 128,
+        drawOutline: true,
+      };
     } else {
       created = {
         id: createDrawingLayerId('kpt'),
@@ -315,6 +328,8 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
         color: '#38BDF8',
         radius: 3,
         drawSkeleton: true,
+        skeletonPreset: 'coco_17',
+        minScore: 0.35,
         lineColor: '#38BDF8',
       };
     }
@@ -605,7 +620,7 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
                 Custom Drawing Designer — {nodeTitle}
               </h2>
               <p className="text-[11px] text-[#6B7280] truncate">
-                Bind shapes &amp; formatted expressions to image, label, value, boxes, and keypoints (1:1 MicroPython)
+                Bind shapes, masks &amp; expressions to image, label, value, boxes, keypoints, and mask (1:1 MicroPython)
               </p>
             </div>
           </div>
@@ -674,6 +689,13 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
                   className="px-2 py-1.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border border-[#9ACAE8] bg-[#DFF0FA] text-[#16455E] hover:brightness-95"
                 >
                   <Crosshair className="w-3.5 h-3.5" /> + Keypoints
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addLayer('mask')}
+                  className="px-2 py-1.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border border-[#C4B5FD] bg-[#F3E8FF] text-[#5B21B6] hover:brightness-95"
+                >
+                  <Layers className="w-3.5 h-3.5" /> + Mask
                 </button>
               </div>
               <button
@@ -1301,6 +1323,42 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
 
                   {selectedLayer.type === 'keypoints' && (
                     <div className="space-y-2.5">
+                      <label className="text-[11px] font-medium text-[#374151] space-y-1 block">
+                        <span>Skeleton Topology</span>
+                        <select
+                          value={selectedLayer.skeletonPreset}
+                          onChange={(e) =>
+                            updateLayer(selectedLayer.id, (l) =>
+                              l.type === 'keypoints'
+                                ? { ...l, skeletonPreset: e.target.value as DrawingSkeletonPreset }
+                                : l
+                            )
+                          }
+                          className="w-full px-2 py-1 text-[11px] rounded border border-[#DCD6C8] bg-white"
+                        >
+                          <option value="coco_17">COCO 17 (MoveNet)</option>
+                          <option value="upper_body_7">Upper Body 7</option>
+                          <option value="full_body_13">Full Body 13</option>
+                          <option value="hand_5">Hand 5</option>
+                          <option value="sequential">Sequential (0→1→2)</option>
+                        </select>
+                      </label>
+                      <label className="text-[11px] font-medium text-[#374151] flex items-center justify-between">
+                        <span>Min Score ({selectedLayer.minScore.toFixed(2)})</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={selectedLayer.minScore}
+                          onChange={(e) =>
+                            updateLayer(selectedLayer.id, (l) =>
+                              l.type === 'keypoints' ? { ...l, minScore: Number(e.target.value) } : l
+                            )
+                          }
+                          className="w-24 accent-[#C99616]"
+                        />
+                      </label>
                       <ColorPickerRow
                         label="Point Color"
                         value={selectedLayer.color}
@@ -1344,6 +1402,69 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
                           }
                         />
                       )}
+                    </div>
+                  )}
+
+                  {selectedLayer.type === 'mask' && (
+                    <div className="space-y-2.5">
+                      <div className="text-[10.5px] font-mono text-[#6B7280]">
+                        Binds to <span className="font-semibold">mask</span> port (grayscale/LAB segmentation mask).
+                      </div>
+                      <ColorPickerRow
+                        label="Mask Color"
+                        value={selectedLayer.color}
+                        onChange={(color) =>
+                          updateLayer(selectedLayer.id, (l) => (l.type === 'mask' ? { ...l, color } : l))
+                        }
+                      />
+                      <label className="text-[11px] font-medium text-[#374151] flex items-center justify-between">
+                        <span>Threshold (1–255)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={255}
+                          value={selectedLayer.threshold}
+                          onChange={(e) =>
+                            updateLayer(selectedLayer.id, (l) =>
+                              l.type === 'mask'
+                                ? { ...l, threshold: Math.max(1, Math.min(255, Math.round(Number(e.target.value) || 128))) }
+                                : l
+                            )
+                          }
+                          className="w-16 px-2 py-0.5 font-mono text-[11px] rounded border border-[#DCD6C8] bg-white"
+                        />
+                      </label>
+                      <label className="text-[11px] font-medium text-[#374151] flex items-center justify-between">
+                        <span>Fill Strength ({Math.round(selectedLayer.opacity * 100)}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={selectedLayer.opacity}
+                          onChange={(e) =>
+                            updateLayer(selectedLayer.id, (l) =>
+                              l.type === 'mask' ? { ...l, opacity: Number(e.target.value) } : l
+                            )
+                          }
+                          className="w-24 accent-[#C99616]"
+                        />
+                      </label>
+                      <div className="text-[10px] text-[#6B7280] leading-tight">
+                        Firmware draws crisp outline below 50% and filled region box at 50%+ (zero extra RAM).
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[#374151] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedLayer.drawOutline}
+                          onChange={(e) =>
+                            updateLayer(selectedLayer.id, (l) =>
+                              l.type === 'mask' ? { ...l, drawOutline: e.target.checked } : l
+                            )
+                          }
+                        />
+                        Draw Region Outline
+                      </label>
                     </div>
                   )}
                 </>

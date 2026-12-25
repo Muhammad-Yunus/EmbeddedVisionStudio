@@ -113,6 +113,8 @@ function resolveDynamicSignalLabel(
       return 'FACE:0';
     case 'pose_estimation':
       return `POSE:${String(node.params.skeletonPreset ?? 'coco_17')}`;
+    case 'semantic_segmentation':
+      return `SEG:${String(node.params.classIndex ?? 1)}`;
     case 'apriltag_detector':
       return `TAG:${String(node.params.family ?? 'TAG36H11')}`;
     case 'code_scanner':

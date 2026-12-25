@@ -133,10 +133,11 @@ export function findBestCompatibleInputPort(
 const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
   image: [
     'object_detection',
-    'tflite_inference',
+    'classification',
+    'semantic_segmentation',
+    'pose_estimation',
     'blob_detector',
     'image_preprocessor',
-    'osd_annotator',
     'custom_drawing',
     'lcd_display',
     'face_detection',
@@ -147,7 +148,6 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'mjpeg_recorder',
   ],
   detections: [
-    'osd_annotator',
     'custom_drawing',
     'object_tracker',
     'counting_line',
@@ -155,7 +155,6 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'decision_logic',
     'usb_vcp_debug',
     'uart_serial',
-    'lcd_display',
   ],
   boolean: [
     'onboard_led',
@@ -165,7 +164,6 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'sd_card_storage',
     'mjpeg_recorder',
     'decision_logic',
-    'lcd_display',
     'usb_vcp_debug',
   ],
   number: [
@@ -173,24 +171,18 @@ const DEFAULT_RECOMMENDATIONS_BY_TYPE: Record<PortDataType, string[]> = {
     'pid_controller',
     'servo_controller',
     'dac_output',
-    'osd_annotator',
     'custom_drawing',
-    'lcd_display',
     'usb_vcp_debug',
     'uart_serial',
   ],
   string: [
-    'osd_annotator',
     'custom_drawing',
-    'lcd_display',
     'uart_serial',
     'usb_vcp_debug',
     'sd_card_mount',
     'can_bus',
   ],
   any: [
-    'lcd_display',
-    'osd_annotator',
     'custom_drawing',
     'usb_vcp_debug',
     'uart_serial',
@@ -206,26 +198,28 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
   'camera_input:frame': [
     'image_preprocessor',
     'object_detection',
-    'tflite_inference',
+    'classification',
+    'semantic_segmentation',
+    'pose_estimation',
     'blob_detector',
     'face_detection',
-    'person_detector',
     'code_scanner',
     'apriltag_detector',
-    'osd_annotator',
+    'custom_drawing',
     'lcd_display',
     'sd_card_storage',
   ],
   'image_preprocessor:image': [
-    'tflite_inference',
     'object_detection',
     'classification',
+    'semantic_segmentation',
+    'pose_estimation',
     'face_detection',
     'blob_detector',
     'binary_threshold',
     'canny_edges',
     'line_regression',
-    'osd_annotator',
+    'custom_drawing',
     'lcd_display',
   ],
   'binary_threshold:image': [
@@ -237,36 +231,88 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
     'lcd_display',
   ],
   'object_detection:detections': [
-    'osd_annotator',
+    'custom_drawing',
     'object_tracker',
     'polygon_zone',
     'decision_logic',
     'usb_vcp_debug',
     'uart_serial',
   ],
-  'tflite_inference:detections': [
-    'osd_annotator',
+  'object_detection:class_out': [
+    'custom_drawing',
+    'uart_serial',
+    'usb_vcp_debug',
+    'sd_card_mount',
+  ],
+  'object_detection:confidence': [
+    'custom_drawing',
+    'threshold_comparator',
     'decision_logic',
-    'object_tracker',
-    'polygon_zone',
+    'uart_serial',
     'usb_vcp_debug',
   ],
+  'semantic_segmentation:mask': [
+    'custom_drawing',
+    'lcd_display',
+    'sd_card_storage',
+  ],
+  'semantic_segmentation:regions': [
+    'custom_drawing',
+    'object_tracker',
+    'polygon_zone',
+    'decision_logic',
+    'usb_vcp_debug',
+  ],
+  'semantic_segmentation:class_out': [
+    'custom_drawing',
+    'uart_serial',
+    'usb_vcp_debug',
+    'sd_card_mount',
+  ],
+  'semantic_segmentation:confidence': [
+    'custom_drawing',
+    'threshold_comparator',
+    'decision_logic',
+    'usb_vcp_debug',
+  ],
+  'pose_estimation:keypoints': [
+    'custom_drawing',
+    'decision_logic',
+    'usb_vcp_debug',
+    'uart_serial',
+  ],
+  'apriltag_detector:tags': [
+    'custom_drawing',
+    'object_tracker',
+    'decision_logic',
+    'usb_vcp_debug',
+  ],
+  'code_scanner:codes': [
+    'custom_drawing',
+    'decision_logic',
+    'usb_vcp_debug',
+  ],
+  'code_scanner:payload': [
+    'custom_drawing',
+    'uart_serial',
+    'usb_vcp_debug',
+    'sd_card_mount',
+  ],
   'object_tracker:tracks': [
+    'custom_drawing',
     'counting_line',
     'polygon_zone',
-    'osd_annotator',
     'decision_logic',
     'usb_vcp_debug',
   ],
   'face_detection:faces': [
     'face_recognition',
-    'osd_annotator',
+    'custom_drawing',
     'decision_logic',
     'usb_vcp_debug',
   ],
   'face_recognition:identity': [
-    'osd_annotator',
-    'lcd_display',
+    'custom_drawing',
     'uart_serial',
     'usb_vcp_debug',
     'sd_card_mount',
@@ -274,7 +320,7 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
   'line_regression:error_px': [
     'pid_controller',
     'threshold_comparator',
-    'osd_annotator',
+    'custom_drawing',
     'usb_vcp_debug',
   ],
   'pid_controller:output': [
@@ -282,12 +328,7 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
     'dac_output',
     'uart_serial',
     'usb_vcp_debug',
-    'osd_annotator',
-  ],
-  'osd_annotator:image': [
-    'lcd_display',
-    'sd_card_storage',
-    'mjpeg_recorder',
+    'custom_drawing',
   ],
   'custom_drawing:image': [
     'lcd_display',
@@ -315,12 +356,11 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
     'signal_latch',
   ],
   'decision_logic:display_out': [
-    'lcd_display',
-    'osd_annotator',
+    'custom_drawing',
     'usb_vcp_debug',
     'uart_serial',
   ],
-  'threshold_comparator:state': [
+  'threshold_comparator:triggered': [
     'onboard_led',
     'pwm_buzzer',
     'gpio_pin',
@@ -339,7 +379,7 @@ const SPECIFIC_AFFINITY: Record<string, string[]> = {
     'onboard_led',
     'gpio_pin',
     'signal_latch',
-    'osd_annotator',
+    'custom_drawing',
   ],
 };
 
@@ -357,17 +397,18 @@ function buildSuggestionReason(
   template: NodeTemplate,
   targetPort: NodePort
 ): string {
-  if (template.type === 'osd_annotator' && sourcePort.dataType === 'detections') {
-    return 'Draws bbox overlay & labels on video';
+  if (template.type === 'custom_drawing' && sourcePort.dataType === 'detections') {
+    return sourceNodeType === 'pose_estimation'
+      ? 'Draw skeleton keypoints on frame'
+      : 'Draw bbox overlay & labels on frame';
+  }
+  if (template.type === 'custom_drawing' && sourcePort.dataType === 'image') {
+    return sourceNodeType === 'semantic_segmentation' && sourcePort.id === 'mask'
+      ? 'Composite tinted mask overlay on frame'
+      : 'Add custom shapes, text & overlays';
   }
   if (template.type === 'lcd_display' && sourcePort.dataType === 'image') {
     return 'Display frame on 0.96" ST7735 LCD';
-  }
-  if (template.type === 'lcd_display' && targetPort.id === 'trigger') {
-    return 'Show overlay text on LCD screen';
-  }
-  if (template.type === 'osd_annotator' && sourcePort.dataType === 'image') {
-    return 'Add text HUD, FPS, crosshair, or boxes';
   }
   if (template.type === 'decision_logic') {
     return sourcePort.dataType === 'detections'
@@ -420,6 +461,7 @@ export function getSuggestedNextNodes(
   const results: SuggestedNextNode[] = [];
 
   for (const template of NODE_LIBRARY_CATALOG) {
+    if (template.hiddenInLibrary) continue;
     // Don't suggest looping straight back to the same source node type for pure sources
     if (template.type === sourceNode.type && template.category === 'SOURCES') continue;
     const targetPort = findBestCompatibleInputPort(sourcePort.dataType, template);

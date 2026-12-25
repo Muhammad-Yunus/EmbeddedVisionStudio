@@ -1584,18 +1584,65 @@ export default function App() {
       const nextMods =
         project.softwareModules.length > 0 ? project.softwareModules : ['sensor', 'image', 'time', 'pyb'];
       const nextPins = project.pins.length > 0 ? project.pins : INITIAL_STM32H743_PINS;
+      const activeLcdTriggerNodeIds = new Set(
+        project.edges
+          .filter((e) => e.targetPortId === 'trigger')
+          .map((e) => e.targetNodeId)
+      );
+      const hydratedNodes = project.nodes.map((node) => {
+        if (node.type === 'lcd_display') {
+          if (activeLcdTriggerNodeIds.has(node.id)) return node;
+          const nextInputs = node.inputs.filter((p) => p.id !== 'trigger');
+          if (nextInputs.length === node.inputs.length) return node;
+          return {
+            ...node,
+            subtitle: '0.96" ST7735 160×80 [SPI4 · Image]',
+            inputs: nextInputs,
+          };
+        }
+        if (
+          node.type !== 'object_detection' &&
+          node.type !== 'semantic_segmentation' &&
+          node.type !== 'custom_drawing'
+        ) {
+          return node;
+        }
+        const tpl = NODE_LIBRARY_CATALOG.find((t) => t.type === node.type);
+        if (!tpl) return node;
+        let nextInputs = node.inputs;
+        let nextOutputs = node.outputs;
+        let changed = false;
+        const existingInIds = new Set(node.inputs.map((p) => p.id));
+        if (tpl.inputs.some((p) => !existingInIds.has(p.id))) {
+          changed = true;
+          nextInputs = tpl.inputs.map((tp) => node.inputs.find((p) => p.id === tp.id) ?? { ...tp });
+          for (const prev of node.inputs) {
+            if (!nextInputs.some((p) => p.id === prev.id)) nextInputs.push(prev);
+          }
+        }
+        const existingOutIds = new Set(node.outputs.map((p) => p.id));
+        if (tpl.outputs.some((p) => !existingOutIds.has(p.id))) {
+          changed = true;
+          nextOutputs = tpl.outputs.map((tp) => node.outputs.find((p) => p.id === tp.id) ?? { ...tp });
+          for (const prev of node.outputs) {
+            if (!nextOutputs.some((p) => p.id === prev.id)) nextOutputs.push(prev);
+          }
+        }
+        if (!changed) return node;
+        return { ...node, inputs: nextInputs, outputs: nextOutputs };
+      });
       setActiveProjectId(project.id);
       setActiveProjectName(project.name);
       setActivePresetId(project.presetId);
       setPins(nextPins);
-      setNodes(project.nodes);
+      setNodes(hydratedNodes);
       setEdges(project.edges);
       setSoftwareModules(nextMods);
       setCustomCode(project.customCode);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       setFitRequestVersion((v) => v + 1);
-      nodesRef.current = project.nodes;
+      nodesRef.current = hydratedNodes;
       edgesRef.current = project.edges;
       pinsRef.current = nextPins;
       customCodeRef.current = project.customCode;
@@ -2721,6 +2768,7 @@ export default function App() {
       } else if (artifact.task === 'semantic_segmentation') {
         syncedParams.classIndex = 1;
         syncedParams.threshold = 128;
+        syncedParams.labels = ['background', ...labels].join(',');
       } else if (artifact.task === 'pose_estimation') {
         syncedParams.outputFormat = 'heatmap';
         syncedParams.skeletonPreset = artifact.skeletonPreset ?? 'upper_body_7';

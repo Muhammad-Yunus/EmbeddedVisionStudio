@@ -16,6 +16,7 @@ export interface NodeTemplate {
   previewStage?: 'raw' | 'preprocess' | 'detect' | 'display' | 'storage';
   boundPins?: string[];
   peripheralResource?: 'Camera' | 'TFT' | 'SD' | 'PWM' | 'I2C' | 'SPI' | 'UART' | 'ADC';
+  hiddenInLibrary?: boolean;
 }
 
 /**
@@ -118,6 +119,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     defaultParams: { model: 'trained.tflite', minConfidence: 0.7, labels: 'labels.txt' },
     hasPreview: true,
     previewStage: 'detect',
+    hiddenInLibrary: true,
   },
   {
     type: 'object_detection',
@@ -130,6 +132,8 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     inputs: [{ id: 'image', label: 'image', dataType: 'image' }],
     outputs: [
       { id: 'detections', label: 'boxes', dataType: 'detections' },
+      { id: 'class_out', label: 'label', dataType: 'string' },
+      { id: 'confidence', label: 'score', dataType: 'number' },
       { id: 'annotated', label: 'annotated', dataType: 'image' },
     ],
     defaultParams: { model: 'fomo_96x96.tflite', threshold: 0.6, labels: 'bg,object' },
@@ -224,13 +228,16 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     subtitle: 'TFLite Pixel Mask (tf.segment)',
     category: 'AI & DEEP LEARNING',
     theme: 'lavender',
-    width: 184,
+    width: 186,
     inputs: [{ id: 'image', label: 'image', dataType: 'image' }],
     outputs: [
       { id: 'mask', label: 'mask_img', dataType: 'image' },
       { id: 'regions', label: 'regions', dataType: 'detections' },
+      { id: 'class_out', label: 'label', dataType: 'string' },
+      { id: 'confidence', label: 'score', dataType: 'number' },
+      { id: 'annotated', label: 'annotated', dataType: 'image' },
     ],
-    defaultParams: { model: 'seg_model.tflite', classIndex: 1, threshold: 128 },
+    defaultParams: { model: 'seg_model.tflite', classIndex: 1, threshold: 128, labels: 'background,object' },
     hasPreview: true,
     previewStage: 'detect',
   },
@@ -251,6 +258,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     defaultParams: { builtinModel: 'person_detection', minConfidence: 0.65 },
     hasPreview: true,
     previewStage: 'detect',
+    hiddenInLibrary: true,
   },
 
   // =========================================================================
@@ -639,13 +647,12 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     type: 'lcd_display',
     label: 'LCD Display (0.96" ST7735)',
     title: 'ST7735 LCD Draw',
-    subtitle: '0.96" ST7735 160×80 [SPI4]',
+    subtitle: '0.96" ST7735 160×80 [SPI4 · Image]',
     category: 'DISPLAY & OSD',
     theme: 'peach',
     width: 184,
     inputs: [
       { id: 'image', label: 'image', dataType: 'image' },
-      { id: 'trigger', label: 'overlay', dataType: 'any' },
     ],
     outputs: [{ id: 'frame_out', label: 'frame', dataType: 'image' }],
     defaultParams: {
@@ -654,18 +661,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
       height: 80,
       rotation: 1,
       bgr: true,
-      text: '',
-      textX: 4,
-      textY: 4,
-      textColor: 'yellow',
       bgColor: 'black',
-      fontSize: 1,
-      drawShape: 'none',
-      shapeX: 8,
-      shapeY: 8,
-      shapeW: 40,
-      shapeH: 24,
-      shapeColor: 'cyan',
       backlight: true,
     },
     hasPreview: true,
@@ -699,12 +695,13 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
     },
     hasPreview: true,
     previewStage: 'display',
+    hiddenInLibrary: true,
   },
   {
     type: 'custom_drawing',
     label: 'Custom Drawing Canvas (Shapes & Expr)',
     title: 'Custom Drawing',
-    subtitle: 'Shapes / Expr / Font / Freehand',
+    subtitle: 'Shapes / Expr / Mask / Pose',
     category: 'DISPLAY & OSD',
     theme: 'peach',
     width: 196,
@@ -714,6 +711,7 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
       { id: 'value', label: 'value', dataType: 'any' },
       { id: 'detections', label: 'boxes', dataType: 'detections' },
       { id: 'keypoints', label: 'keypoints', dataType: 'any' },
+      { id: 'mask', label: 'mask', dataType: 'image' },
     ],
     outputs: [{ id: 'image', label: 'frame', dataType: 'image' }],
     defaultParams: {
@@ -732,9 +730,9 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
   // =========================================================================
   {
     type: 'sd_card_storage',
-    label: 'SD Card Image Logger',
-    title: 'SD Card Storage',
-    subtitle: 'SD Card Logger (SDMMC1)',
+    label: 'SD Image Logger (JPG)',
+    title: 'SD Image Logger',
+    subtitle: 'Save JPEG Frames (/sd)',
     category: 'PERIPHERALS & COMM',
     theme: 'peach',
     width: 180,
@@ -766,12 +764,12 @@ export const NODE_LIBRARY_CATALOG: NodeTemplate[] = [
   },
   {
     type: 'sd_card_mount',
-    label: 'MicroSD CSV Telemetry',
-    title: 'MicroSD Card',
-    subtitle: 'SDMMC1 4-Bit Bus',
+    label: 'SD CSV Logger (Telemetry)',
+    title: 'SD CSV Logger',
+    subtitle: 'Append Telemetry CSV (/sd)',
     category: 'PERIPHERALS & COMM',
     theme: 'mint',
-    width: 174,
+    width: 176,
     inputs: [{ id: 'log_data', label: 'write', dataType: 'any' }],
     outputs: [],
     defaultParams: { mountPoint: '/sd', logCsv: '/sd/telemetry.csv' },
@@ -1053,7 +1051,7 @@ export const INITIAL_FLOW_NODES: FlowNode[] = [
     id: 'node_display',
     type: 'lcd_display',
     title: 'ST7735 LCD Draw',
-    subtitle: '0.96" ST7735 160×80 [SPI4]',
+    subtitle: '0.96" ST7735 160×80 [SPI4 · Image]',
     category: 'DISPLAY & OSD',
     theme: 'peach',
     x: 388,
@@ -1061,7 +1059,6 @@ export const INITIAL_FLOW_NODES: FlowNode[] = [
     width: 192,
     inputs: [
       { id: 'image', label: 'image', dataType: 'image' },
-      { id: 'trigger', label: 'overlay', dataType: 'any' },
     ],
     outputs: [{ id: 'frame_out', label: 'frame', dataType: 'image' }],
     params: {
@@ -1070,10 +1067,6 @@ export const INITIAL_FLOW_NODES: FlowNode[] = [
       height: 80,
       rotation: 1,
       bgr: true,
-      text: '',
-      textX: 4,
-      textY: 4,
-      textColor: 'yellow',
       bgColor: 'black',
       backlight: true,
     },

@@ -7,11 +7,34 @@ export type DrawingLayerType =
   | 'line'
   | 'freehand'
   | 'detections'
-  | 'keypoints';
+  | 'keypoints'
+  | 'mask';
 
 export type DrawingFontStyle = 'mono' | 'sans' | 'serif';
 export type DrawingFontWeight = 'normal' | 'bold';
 export type DrawingDetectionMode = 'box' | 'corners' | 'center';
+export type DrawingSkeletonPreset =
+  | 'coco_17'
+  | 'upper_body_7'
+  | 'full_body_13'
+  | 'hand_5'
+  | 'sequential';
+
+export const POSE_SKELETON_EDGES: Record<
+  Exclude<DrawingSkeletonPreset, 'sequential'>,
+  [number, number][]
+> = {
+  upper_body_7: [[0, 1], [0, 2], [1, 2], [1, 3], [3, 5], [2, 4], [4, 6]],
+  full_body_13: [
+    [0, 1], [0, 2], [1, 2], [1, 3], [3, 5], [2, 4], [4, 6],
+    [1, 7], [2, 8], [7, 8], [7, 9], [9, 11], [8, 10], [10, 12],
+  ],
+  hand_5: [[0, 1], [0, 2], [0, 3], [0, 4]],
+  coco_17: [
+    [0, 1], [0, 2], [1, 3], [2, 4], [5, 6], [5, 7], [7, 9], [6, 8],
+    [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+  ],
+};
 
 export interface BaseDrawingLayer {
   id: string;
@@ -91,7 +114,17 @@ export interface KeypointsDrawingLayer extends BaseDrawingLayer {
   color: string;
   radius: number;
   drawSkeleton: boolean;
+  skeletonPreset: DrawingSkeletonPreset;
+  minScore: number;
   lineColor: string;
+}
+
+export interface MaskDrawingLayer extends BaseDrawingLayer {
+  type: 'mask';
+  color: string;
+  opacity: number;
+  threshold: number;
+  drawOutline: boolean;
 }
 
 export type DrawingLayer =
@@ -101,7 +134,8 @@ export type DrawingLayer =
   | LineDrawingLayer
   | FreehandDrawingLayer
   | DetectionsDrawingLayer
-  | KeypointsDrawingLayer;
+  | KeypointsDrawingLayer
+  | MaskDrawingLayer;
 
 export interface DrawingSampleContext {
   label?: string;
@@ -110,7 +144,7 @@ export interface DrawingSampleContext {
   fps?: number;
   count?: number;
   boxes?: Array<{ x: number; y: number; w: number; h: number; label?: string; score?: number }>;
-  keypoints?: Array<{ x: number; y: number; label?: string }>;
+  keypoints?: Array<{ x: number; y: number; score?: number; label?: string }>;
 }
 
 export const DEFAULT_CUSTOM_DRAWING_LAYERS: DrawingLayer[] = [
@@ -133,6 +167,8 @@ export const DEFAULT_CUSTOM_DRAWING_LAYERS: DrawingLayer[] = [
     color: '#38BDF8',
     radius: 3,
     drawSkeleton: true,
+    skeletonPreset: 'coco_17',
+    minScore: 0.35,
     lineColor: '#38BDF8',
   },
   {
@@ -271,6 +307,15 @@ export function parseCustomDrawingLayers(raw: unknown): DrawingLayer[] {
           };
         }
         if (type === 'keypoints') {
+          const rawPreset = String(item.skeletonPreset ?? 'coco_17');
+          const skeletonPreset: DrawingSkeletonPreset =
+            rawPreset === 'upper_body_7' ||
+            rawPreset === 'full_body_13' ||
+            rawPreset === 'hand_5' ||
+            rawPreset === 'sequential'
+              ? rawPreset
+              : 'coco_17';
+          const rawMinScore = Number(item.minScore ?? 0.35);
           return {
             id,
             type: 'keypoints',
@@ -279,7 +324,23 @@ export function parseCustomDrawingLayers(raw: unknown): DrawingLayer[] {
             color: typeof item.color === 'string' ? item.color : '#38BDF8',
             radius: Math.max(1, Math.min(10, Math.round(Number(item.radius ?? 3) || 3))),
             drawSkeleton: item.drawSkeleton !== false,
+            skeletonPreset,
+            minScore: Number.isFinite(rawMinScore) ? Math.max(0, Math.min(1, rawMinScore)) : 0.35,
             lineColor: typeof item.lineColor === 'string' ? item.lineColor : '#38BDF8',
+          };
+        }
+        if (type === 'mask') {
+          const rawOpacity = Number(item.opacity ?? 0.45);
+          const rawThreshold = Number(item.threshold ?? 128);
+          return {
+            id,
+            type: 'mask',
+            name,
+            visible,
+            color: typeof item.color === 'string' ? item.color : '#22D3EE',
+            opacity: Number.isFinite(rawOpacity) ? Math.max(0, Math.min(1, rawOpacity)) : 0.45,
+            threshold: Number.isFinite(rawThreshold) ? Math.max(1, Math.min(255, Math.round(rawThreshold))) : 128,
+            drawOutline: item.drawOutline !== false,
           };
         }
         return null;
@@ -844,21 +905,56 @@ export function renderCustomDrawingLayers(
     } else if (layer.type === 'keypoints') {
       const kCol = resolveDrawingHex(layer.color, '#38BDF8');
       const lCol = resolveDrawingHex(layer.lineColor, kCol);
-      if (layer.drawSkeleton && sampleCtx.keypoints.length >= 2) {
+      const pts = sampleCtx.keypoints;
+      const isValid = (idx: number) =>
+        idx >= 0 && idx < pts.length && (pts[idx].score ?? 1) >= layer.minScore;
+      if (layer.drawSkeleton && pts.length >= 2) {
         ctx.beginPath();
         ctx.strokeStyle = lCol;
         ctx.lineWidth = Math.max(1, avgScale);
-        for (let i = 0; i < sampleCtx.keypoints.length - 1; i++) {
-          ctx.moveTo(sampleCtx.keypoints[i].x * sx, sampleCtx.keypoints[i].y * sy);
-          ctx.lineTo(sampleCtx.keypoints[i + 1].x * sx, sampleCtx.keypoints[i + 1].y * sy);
+        if (layer.skeletonPreset !== 'sequential' && pts.length >= 5) {
+          const edges = POSE_SKELETON_EDGES[layer.skeletonPreset] ?? POSE_SKELETON_EDGES.coco_17;
+          for (const [a, b] of edges) {
+            if (isValid(a) && isValid(b)) {
+              ctx.moveTo(pts[a].x * sx, pts[a].y * sy);
+              ctx.lineTo(pts[b].x * sx, pts[b].y * sy);
+            }
+          }
+        } else {
+          for (let i = 0; i < pts.length - 1; i++) {
+            if (isValid(i) && isValid(i + 1)) {
+              ctx.moveTo(pts[i].x * sx, pts[i].y * sy);
+              ctx.lineTo(pts[i + 1].x * sx, pts[i + 1].y * sy);
+            }
+          }
         }
         ctx.stroke();
       }
       ctx.fillStyle = kCol;
-      for (const kp of sampleCtx.keypoints) {
+      for (let i = 0; i < pts.length; i++) {
+        if (!isValid(i)) continue;
+        const kp = pts[i];
         ctx.beginPath();
         ctx.arc(kp.x * sx, kp.y * sy, Math.max(1.5, layer.radius * avgScale), 0, Math.PI * 2);
         ctx.fill();
+      }
+    } else if (layer.type === 'mask') {
+      if (useSample) {
+        const mCol = resolveDrawingHex(layer.color, '#22D3EE');
+        const mx = Math.round(logicalW * 0.28) * sx;
+        const my = Math.round(logicalH * 0.26) * sy;
+        const mw = Math.round(logicalW * 0.34) * sx;
+        const mh = Math.round(logicalH * 0.44) * sy;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.08, Math.min(0.85, layer.opacity));
+        ctx.fillStyle = mCol;
+        ctx.fillRect(mx, my, mw, mh);
+        ctx.restore();
+        if (layer.drawOutline) {
+          ctx.strokeStyle = mCol;
+          ctx.lineWidth = Math.max(1, avgScale);
+          ctx.strokeRect(mx, my, mw, mh);
+        }
       }
     } else if (layer.type === 'text') {
       const rendered = evaluateTemplatePreview(layer.text, sampleCtx);

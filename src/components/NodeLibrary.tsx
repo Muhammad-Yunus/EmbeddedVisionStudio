@@ -193,6 +193,11 @@ export const NodeLibrary: React.FC<NodeLibraryProps> = ({ onAddNode }) => {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
+  const visibleCatalogCount = useMemo(
+    () => NODE_LIBRARY_CATALOG.filter((item) => !item.hiddenInLibrary).length,
+    []
+  );
+
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<NodeCategory, NodeTemplate[]>();
@@ -200,6 +205,7 @@ export const NodeLibrary: React.FC<NodeLibraryProps> = ({ onAddNode }) => {
       map.set(cat, []);
     }
     for (const item of NODE_LIBRARY_CATALOG) {
+      if (item.hiddenInLibrary) continue;
       if (
         !q ||
         item.label.toLowerCase().includes(q) ||
@@ -222,7 +228,7 @@ export const NodeLibrary: React.FC<NodeLibraryProps> = ({ onAddNode }) => {
       {/* Header */}
       <div className="px-3 pt-2.5 pb-2">
         <div className="text-[10.5px] font-semibold text-[#374151] tracking-[0.03em] mb-2">
-          NODE LIBRARY ({NODE_LIBRARY_CATALOG.length})
+          NODE LIBRARY ({visibleCatalogCount})
         </div>
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />

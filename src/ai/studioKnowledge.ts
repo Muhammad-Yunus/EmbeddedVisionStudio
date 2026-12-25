@@ -213,28 +213,29 @@ export const INTERCONNECTION_KNOWLEDGE_GRAPH = `
 FLOW GRAPH INTERCONNECTION KNOWLEDGE GRAPH (STRICT DAG & WIRE TYPING RULES):
 1. Strict DAG: Execution compiles via Kahn's topological sort into 1:1 OpenMV v4.4.1 MicroPython main.py. NEVER create cycles or self-loops.
 2. Strict Port Data-Type Compatibility Matrix (enforced by isPortTypeCompatible):
-   - image [IMG] -> image ONLY. CRITICAL: raw OpenMV 'image' frames CANNOT connect to 'any' ports (e.g. do NOT wire image -> osd_annotator.label, usb_vcp_debug.data, or lcd_display.trigger)!
+   - image [IMG] -> image ONLY. CRITICAL: raw OpenMV 'image' frames CANNOT connect to 'any' ports (e.g. do NOT wire image -> custom_drawing.label or usb_vcp_debug.data)!
      Valid sources: camera_input.frame, video_reader.frame, frame_grabber.frame, image_file_loader.frame, or *.annotated / *.image / *.mask / *.diff_img / *.frame_out.
      Note exact port IDs: canny_edges output port ID is "image" (NOT "edges").
-   - detections [DET] -> detections OR any (object_detection.detections, tflite_inference.detections, face_detection.faces, blob_detector.detections, pose_estimation.keypoints, object_tracker.tracks, polygon_zone.inside_objs, apriltag_detector.tags).
-     CRITICAL: For bounding-box/HUD overlays, ALWAYS wire detector.detections -> osd_annotator.detections ("boxes"). Do NOT dump pose_estimation.keypoints (17-tuple list) or raw detections lists into osd_annotator.label!
-   - boolean [BOOL] -> boolean OR any (decision_logic.sd_log/alarm_out, push_button.pressed, person_detector.detected, counting_line.crossed, polygon_zone.intrusion, motion_diff.motion, threshold_comparator.triggered, signal_latch.active, timer_trigger.tick).
-   - number [NUM] -> number OR any (object_tracker.count, counting_line.total, polygon_zone.in_zone, classification.confidence, line_regression.error_px/theta_deg, optical_flow.speed, adc_input.voltage, i2c_sensor.reading, pid_controller.output).
-   - string [STR] -> string OR any (classification.class_out, face_recognition.identity, code_scanner.payload, decision_logic.vcp_tx, uart_serial.rx_data).
-   - any [ANY] -> any ONLY (decision_logic.display_out, counting_line.stats, apriltag_detector.pose, optical_flow.vector -> usb_vcp_debug.data, sd_card_mount.log_data, uart_serial.tx_data, osd_annotator.label, lcd_display.trigger). Never wire an 'any' output into a strongly typed input like 'image', 'boolean', 'number', 'string', or 'detections'.
-3. Upgraded Display & HUD Overlay Capabilities:
-   - osd_annotator: accepts image + optional label(any) + optional detections(detections/"boxes")! Supports drawMode ("box" | "corners" | "center" | "label_only"), boxColor, showLabels. Use this whenever a user wants custom bounding-box/overlay rendering on the framebuffer before lcd_display.
-   - lcd_display: accepts image + optional trigger(any). Supports custom primitive drawing via drawShape ("none" | "rect" | "filled_rect" | "circle" | "line" | "cross"), shapeX, shapeY, shapeW, shapeH, shapeColor in addition to text at (x, y).
+   - detections [DET] -> detections OR any (object_detection.detections, face_detection.faces, blob_detector.detections, semantic_segmentation.regions, pose_estimation.keypoints, object_tracker.tracks, polygon_zone.inside_objs, apriltag_detector.tags, code_scanner.codes).
+     CRITICAL: For bounding-box overlays, wire detector.detections -> custom_drawing.detections ("boxes"). For skeleton poses, wire pose_estimation.keypoints -> custom_drawing.keypoints. For segmentation masks, wire semantic_segmentation.mask -> custom_drawing.mask.
+   - boolean [BOOL] -> boolean OR any (decision_logic.sd_log/alarm_out, push_button.pressed, counting_line.crossed, polygon_zone.intrusion, motion_diff.motion, threshold_comparator.triggered, signal_latch.active, timer_trigger.tick).
+   - number [NUM] -> number OR any (object_tracker.count, counting_line.total, polygon_zone.in_zone, classification.confidence, object_detection.confidence, semantic_segmentation.confidence, line_regression.error_px/theta_deg, optical_flow.speed, adc_input.voltage, i2c_sensor.reading, pid_controller.output).
+   - string [STR] -> string OR any (classification.class_out, object_detection.class_out, semantic_segmentation.class_out, face_recognition.identity, code_scanner.payload, decision_logic.vcp_tx, uart_serial.rx_data).
+   - any [ANY] -> any ONLY (decision_logic.display_out, counting_line.stats, apriltag_detector.pose, optical_flow.vector -> usb_vcp_debug.data, sd_card_mount.log_data, uart_serial.tx_data, custom_drawing.label/value). Never wire an 'any' output into a strongly typed input like 'image', 'boolean', 'number', 'string', or 'detections'.
+3. Display & Custom Drawing Architecture:
+   - custom_drawing: unified overlay compositor accepting image + label(any) + value(any) + detections(boxes) + keypoints(any) + mask(image)! Supports shapes, freehand, font size/style/weight, safe expressions, skeleton topology presets + minScore filtering, and tinted mask overlays.
+   - lcd_display: clean image-only SPI4 ST7735 hardware display sink (accepts image -> outputs frame_out). Always compose text/boxes/masks/keypoints in custom_drawing before routing into lcd_display.image.
 4. Canonical High-Performance OpenMV 4.4.1 Pipeline Topologies:
-   - [Object Detection + Custom HUD + LCD]: camera_input(frame) -> object_detection(image -> detections, annotated) -> osd_annotator(image + detections -> image) -> lcd_display(image) & usb_vcp_debug(data)
+   - [Object Detection + Custom Drawing + LCD]: camera_input(frame) -> object_detection(image -> detections, class_out, confidence) -> custom_drawing(image + detections + label + value -> image) -> lcd_display(image) & usb_vcp_debug(data)
+   - [Semantic Segmentation + Mask Overlay + LCD]: camera_input(frame) -> semantic_segmentation(image -> mask, regions, class_out, confidence) -> custom_drawing(image + mask + label + value -> image) -> lcd_display(image)
+   - [Pose Estimation Skeleton + Custom Drawing + LCD]: camera_input(frame) -> crop_resize(image -> image) -> pose_estimation(image -> keypoints) -> custom_drawing(image + keypoints -> image) -> lcd_display(image)
    - [Object Detection + Tracking + Line Counter]: camera_input(frame) -> image_preprocessor(image->image) -> object_detection(image -> detections, annotated) -> object_tracker(image + detections -> tracks, count, annotated) -> counting_line(image + tracks -> total, crossed, stats, annotated) -> lcd_display(image) & usb_vcp_debug(data) & pwm_buzzer(enable)
    - [Polygon Intrusion Zone Alert]: camera_input(frame) -> object_detection(image -> detections, annotated) -> polygon_zone(image + detections -> in_zone, intrusion, annotated) -> signal_latch(trigger -> active) -> pwm_buzzer(enable) & onboard_led(state) & sd_card_storage(image + trigger)
-   - [Face Detection + LBP Face Recognition]: camera_input(pixformat='GRAYSCALE', frame) -> face_detection(image -> faces, annotated) -> face_recognition(image + faces -> identity, annotated) -> osd_annotator(image + label -> image) -> lcd_display(image) & usb_vcp_debug(data)
-   - [Pose Estimation Skeleton]: camera_input(frame) -> crop_resize(image -> image) -> pose_estimation(image -> keypoints, annotated) -> osd_annotator(image -> image) -> lcd_display(image) & usb_vcp_debug(data)
-   - [Image Classification]: camera_input(frame) -> image_preprocessor(image -> image) -> classification(image -> class_out, confidence, annotated) -> osd_annotator(image + label -> image) -> lcd_display(image) & usb_vcp_debug(data)
+   - [Face Detection + LBP Face Recognition]: camera_input(pixformat='GRAYSCALE', frame) -> face_detection(image -> faces, annotated) -> face_recognition(image + faces -> identity, annotated) -> custom_drawing(image + label -> image) -> lcd_display(image) & usb_vcp_debug(data)
+   - [Image Classification]: camera_input(frame) -> image_preprocessor(image -> image) -> classification(image -> class_out, confidence) -> custom_drawing(image + label + value -> image) -> lcd_display(image) & usb_vcp_debug(data)
    - [Autonomous Line Follower / PID Servo]: camera_input(pixformat='GRAYSCALE', frame) -> binary_threshold(image -> image) -> line_regression(image -> error_px, annotated) -> pid_controller(error -> output) -> servo_controller(angle) & lcd_display(image)
-   - [AprilTag 6-DoF Robotics]: camera_input(frame) -> image_preprocessor(filter='lens_corr') -> apriltag_detector(image -> tags, pose, annotated) -> uart_serial(tx_data) & lcd_display(image)
-   - [QR/Barcode Industrial Scanner]: camera_input(frame) -> color_gamma_corr(image -> image) -> code_scanner(image -> payload, annotated) -> usb_vcp_debug(data) & onboard_led(state)
+   - [AprilTag 6-DoF Robotics]: camera_input(frame) -> image_preprocessor(filter='lens_corr') -> apriltag_detector(image -> tags, pose) -> custom_drawing(image + tags -> image) -> lcd_display(image) & uart_serial(tx_data)
+   - [QR/Barcode Industrial Scanner]: camera_input(frame) -> color_gamma_corr(image -> image) -> code_scanner(image -> payload, codes) -> custom_drawing(image + codes + payload -> image) -> lcd_display(image) & usb_vcp_debug(data)
 `.trim();
 
 /**

@@ -529,6 +529,12 @@ export function compileFlowGraphToMicroPython(
         imports.add('image');
         imports.add('sensor');
         needsCanvasHelper = true;
+        if (n.type === 'custom_drawing') {
+          const cdLayers = parseCustomDrawingLayers(n.params.layersJson);
+          if (cdLayers.some((l) => l.visible && l.type === 'keypoints' && l.drawSkeleton && l.skeletonPreset !== 'sequential')) {
+            needsPoseEdges = true;
+          }
+        }
         break;
       case 'lcd_display':
         imports.add('image');
@@ -620,11 +626,13 @@ export function compileFlowGraphToMicroPython(
     lines.push('        pts = []');
     lines.push('        for d in dets:');
     lines.push('            if isinstance(d, dict) and "cx" in d and "cy" in d:');
-    lines.push('                pts.append((d["cx"], d["cy"], d.get("rect", (d["cx"]-6, d["cy"]-6, 12, 12))))');
+    lines.push('                _lbl = str(d.get("label") or d.get("class") or d.get("name") or d.get("payload") or "")');
+    lines.push('                _sc = d.get("score") if d.get("score") is not None else d.get("confidence")');
+    lines.push('                pts.append((d["cx"], d["cy"], d.get("rect", (d["cx"]-6, d["cy"]-6, 12, 12)), _lbl, _sc))');
     lines.push('            elif isinstance(d, (tuple, list)) and len(d) >= 4:');
-    lines.push('                pts.append((int(d[0] + d[2] // 2), int(d[1] + d[3] // 2), tuple(d[:4])))');
+    lines.push('                pts.append((int(d[0] + d[2] // 2), int(d[1] + d[3] // 2), tuple(d[:4]), "", None))');
     lines.push('        used_ids = set()');
-    lines.push('        for (cx, cy, rect) in pts:');
+    lines.push('        for (cx, cy, rect, _lbl, _sc) in pts:');
     lines.push('            best_id, best_d = None, self.max_dist');
     lines.push('            for tid, t in self.tracks.items():');
     lines.push('                if tid in used_ids: continue');
@@ -636,11 +644,13 @@ export function compileFlowGraphToMicroPython(
     lines.push('                t["prev_cx"], t["prev_cy"] = t["cx"], t["cy"]');
     lines.push('                t["vx"], t["vy"] = cx - t["cx"], cy - t["cy"]');
     lines.push('                t["cx"], t["cy"], t["rect"], t["lost"] = cx, cy, rect, 0');
+    lines.push('                if _lbl: t["label"] = _lbl');
+    lines.push('                if _sc is not None: t["score"] = _sc');
     lines.push('                used_ids.add(best_id)');
     lines.push('            else:');
     lines.push('                tid = self.next_id');
     lines.push('                self.next_id += 1');
-    lines.push('                self.tracks[tid] = {"id": tid, "cx": cx, "cy": cy, "prev_cx": cx, "prev_cy": cy, "vx": 0, "vy": 0, "rect": rect, "lost": 0}');
+    lines.push('                self.tracks[tid] = {"id": tid, "cx": cx, "cy": cy, "prev_cx": cx, "prev_cy": cy, "vx": 0, "vy": 0, "rect": rect, "lost": 0, "label": _lbl or ("ID:%d" % tid), "score": _sc}');
     lines.push('                used_ids.add(tid)');
     lines.push('        for tid in list(self.tracks.keys()):');
     lines.push('            if tid not in used_ids:');
@@ -905,8 +915,9 @@ export function compileFlowGraphToMicroPython(
           initChunk.push('except Exception as _le:');
           initChunk.push(`    labels_${v} = ["bg", "object"]`);
           initChunk.push(`    print("Labels load skipped [${node.id}]:", ${pyStr(labelsPathStr)}, _le)`);
-        } else if (node.type === 'object_detection') {
-          const rawLabels = String(node.params.labels ?? 'bg,object').trim();
+        } else if (node.type === 'object_detection' || node.type === 'semantic_segmentation') {
+          const fallbackDefault = node.type === 'semantic_segmentation' ? 'background,object' : 'bg,object';
+          const rawLabels = String(node.params.labels ?? fallbackDefault).trim();
           if (rawLabels.endsWith('.txt')) {
             initChunk.push('try:');
             initChunk.push(`    labels_${v} = [l.rstrip("\\r\\n") for l in open(${pyStr(rawLabels)}) if l.strip()]`);
@@ -1292,12 +1303,15 @@ export function compileFlowGraphToMicroPython(
       }
       case 'object_detection': {
         const detOut = outVar(node.id, 'detections');
+        const clsOut = outVar(node.id, 'class_out');
+        const scoreOut = outVar(node.id, 'confidence');
         const annOut = outVar(node.id, 'annotated');
         const thresh = pyNum(node.params.threshold, 0.6);
         const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
           annotatedPortId: 'annotated',
         });
         body.push(`    ${detOut} = []`);
+        body.push(`    ${clsOut}, ${scoreOut} = "", 0.0`);
         body.push(`    if ${imgExpr} is not None and net_${v} is not None:`);
         body.push(`        for _ci, _dl in enumerate(net_${v}.detect(${imgExpr}, thresholds=[(math.ceil(${thresh} * 255), 255)])):`);
         body.push(`            if _ci == 0 or len(_dl) == 0: continue`);
@@ -1305,15 +1319,28 @@ export function compileFlowGraphToMicroPython(
         body.push(`            for _d in _dl:`);
         body.push(`                _x, _y, _w, _h = _d.rect()`);
         body.push(`                _cx, _cy = _x + _w // 2, _y + _h // 2`);
+        body.push(`                _sc = 0.0`);
+        body.push(`                try:`);
+        body.push(`                    _raw_sc = _d.output() if hasattr(_d, "output") else (_d.score() if hasattr(_d, "score") else None)`);
+        body.push(`                    if isinstance(_raw_sc, (list, tuple)) and len(_raw_sc) > 0:`);
+        body.push(`                        _sc = float(_raw_sc[0])`);
+        body.push(`                    elif isinstance(_raw_sc, (int, float)):`);
+        body.push(`                        _sc = float(_raw_sc)`);
+        body.push(`                except Exception:`);
+        body.push(`                    _sc = 0.0`);
+        body.push(`                if not ${clsOut} or _sc > ${scoreOut}:`);
+        body.push(`                    ${clsOut}, ${scoreOut} = _lbl, _sc`);
         if (canDrawExpr === null) {
+          body.push(`                _dt = ("%s %.0f%%" % (_lbl, _sc * 100.0)) if _sc > 0 else _lbl`);
           body.push(`                ${imgExpr}.draw_rectangle(_x, _y, _w, _h, color=(0, 255, 0), thickness=1)`);
-          body.push(`                ${imgExpr}.draw_string(_x, max(0, _y - 8), _lbl, color=(0, 255, 0))`);
+          body.push(`                ${imgExpr}.draw_string(_x, max(0, _y - 8), _dt, color=(0, 255, 0))`);
         } else if (canDrawExpr !== 'False') {
           body.push(`                if ${canDrawExpr}:`);
+          body.push(`                    _dt = ("%s %.0f%%" % (_lbl, _sc * 100.0)) if _sc > 0 else _lbl`);
           body.push(`                    ${imgExpr}.draw_rectangle(_x, _y, _w, _h, color=(0, 255, 0), thickness=1)`);
-          body.push(`                    ${imgExpr}.draw_string(_x, max(0, _y - 8), _lbl, color=(0, 255, 0))`);
+          body.push(`                    ${imgExpr}.draw_string(_x, max(0, _y - 8), _dt, color=(0, 255, 0))`);
         }
-        body.push(`                ${detOut}.append({"label": _lbl, "cx": _cx, "cy": _cy, "rect": (_x, _y, _w, _h)})`);
+        body.push(`                ${detOut}.append({"label": _lbl, "score": _sc, "cx": _cx, "cy": _cy, "rect": (_x, _y, _w, _h)})`);
         break;
       }
       case 'classification': {
@@ -1366,14 +1393,14 @@ export function compileFlowGraphToMicroPython(
             body.push(`                    if ${canDrawExpr}:`);
             body.push(`                        ${imgExpr}.draw_rectangle(_r, color=(0, 255, 255))`);
           }
-          body.push(`                    ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+          body.push(`                    ${facesOut}.append({"label": "face", "score": 1.0, "cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
         } else {
           if (canDrawExpr === null) {
             body.push(`        if ${imgExpr}.bpp() != 1:`);
             body.push(`            ${imgExpr}.to_grayscale()`);
             body.push(`        for _r in ${imgExpr}.find_features(cascade_${v}, threshold=${thresh}, scale_factor=${scale}):`);
             body.push(`            ${imgExpr}.draw_rectangle(_r, color=255)`);
-            body.push(`            ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+            body.push(`            ${facesOut}.append({"label": "face", "score": 1.0, "cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
           } else {
             body.push(`        _haar_img_${v} = ${imgExpr}`);
             body.push(`        if ${imgExpr}.bpp() != 1:`);
@@ -1383,7 +1410,7 @@ export function compileFlowGraphToMicroPython(
               body.push(`            if ${canDrawExpr}:`);
               body.push(`                ${imgExpr}.draw_rectangle(_r, color=255)`);
             }
-            body.push(`            ${facesOut}.append({"cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
+            body.push(`            ${facesOut}.append({"label": "face", "score": 1.0, "cx": _r[0] + _r[2] // 2, "cy": _r[1] + _r[3] // 2, "rect": _r})`);
           }
         }
         break;
@@ -1418,12 +1445,14 @@ export function compileFlowGraphToMicroPython(
         const minScore = pyNum(node.params.minScore, 0.35);
         const outputFormat = String(node.params.outputFormat ?? 'movenet_17');
         const skeletonPreset = String(node.params.skeletonPreset ?? 'coco_17');
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${kpOut} = []`);
-        body.push(`    if ${annOut} is not None and net_${v} is not None:`);
-        body.push(`        _w_${v}, _h_${v} = ${annOut}.width(), ${annOut}.height()`);
+        body.push(`    if ${imgExpr} is not None and net_${v} is not None:`);
+        body.push(`        _w_${v}, _h_${v} = ${imgExpr}.width(), ${imgExpr}.height()`);
         if (outputFormat === 'heatmap') {
-          body.push(`        _hm_list = net_${v}.segment(${annOut})`);
+          body.push(`        _hm_list = net_${v}.segment(${imgExpr})`);
           body.push(`        for _hm in _hm_list:`);
           body.push(`            _mw, _mh = _hm.width(), _hm.height()`);
           body.push(`            _best_v, _bx, _by = 0, 0, 0`);
@@ -1435,48 +1464,79 @@ export function compileFlowGraphToMicroPython(
           body.push(`            _kx = int((_bx * _w_${v}) // max(1, _mw - 1))`);
           body.push(`            _ky = int((_by * _h_${v}) // max(1, _mh - 1))`);
           body.push(`            ${kpOut}.append((_kx, _ky, _best_v / 255.0))`);
-          if (node.params.drawSkeleton !== false) {
-            body.push(`        _edges_${v} = _POSE_EDGES_MAP.get(${pyStr(skeletonPreset)}, _POSE_EDGES)`);
-            body.push(`        for (_a, _b) in _edges_${v}:`);
-            body.push(`            if _a < len(${kpOut}) and _b < len(${kpOut}) and ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
-            body.push(`                ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
-            body.push(`        for (_kx, _ky, _ks) in ${kpOut}:`);
-            body.push(`            if _ks >= ${minScore}:`);
-            body.push(`                ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+          if (node.params.drawSkeleton !== false && canDrawExpr !== 'False') {
+            const guardPrefix = canDrawExpr ? `        if ${canDrawExpr}:\n` : '';
+            const pad = canDrawExpr ? '            ' : '        ';
+            if (guardPrefix) body.push(`        if ${canDrawExpr}:`);
+            body.push(`${pad}_edges_${v} = _POSE_EDGES_MAP.get(${pyStr(skeletonPreset)}, _POSE_EDGES)`);
+            body.push(`${pad}for (_a, _b) in _edges_${v}:`);
+            body.push(`${pad}    if _a < len(${kpOut}) and _b < len(${kpOut}) and ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
+            body.push(`${pad}        ${imgExpr}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
+            body.push(`${pad}for (_kx, _ky, _ks) in ${kpOut}:`);
+            body.push(`${pad}    if _ks >= ${minScore}:`);
+            body.push(`${pad}        ${imgExpr}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
           }
         } else {
-          body.push(`        for _obj in net_${v}.classify(${annOut}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
+          body.push(`        for _obj in net_${v}.classify(${imgExpr}, min_scale=1.0, scale_mul=0.8, x_overlap=0.5, y_overlap=0.5):`);
           body.push(`            _raw = _obj.output()`);
           body.push(`            if len(_raw) >= 51:`);
           body.push(`                for _k in range(17):`);
           body.push(`                    _py, _px, _sc = _raw[_k * 3], _raw[_k * 3 + 1], _raw[_k * 3 + 2]`);
           body.push(`                    ${kpOut}.append((int(_px * _w_${v}), int(_py * _h_${v}), float(_sc)))`);
-          if (node.params.drawSkeleton !== false) {
-            body.push(`                _edges_${v} = _POSE_EDGES_MAP.get(${pyStr(skeletonPreset)}, _POSE_EDGES)`);
-            body.push(`                for (_a, _b) in _edges_${v}:`);
-            body.push(`                    if _a < len(${kpOut}) and _b < len(${kpOut}) and ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
-            body.push(`                        ${annOut}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
-            body.push(`                for (_kx, _ky, _ks) in ${kpOut}:`);
-            body.push(`                    if _ks >= ${minScore}:`);
-            body.push(`                        ${annOut}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
+          if (node.params.drawSkeleton !== false && canDrawExpr !== 'False') {
+            const pad = canDrawExpr ? '                    ' : '                ';
+            if (canDrawExpr) body.push(`                if ${canDrawExpr}:`);
+            body.push(`${pad}_edges_${v} = _POSE_EDGES_MAP.get(${pyStr(skeletonPreset)}, _POSE_EDGES)`);
+            body.push(`${pad}for (_a, _b) in _edges_${v}:`);
+            body.push(`${pad}    if _a < len(${kpOut}) and _b < len(${kpOut}) and ${kpOut}[_a][2] >= ${minScore} and ${kpOut}[_b][2] >= ${minScore}:`);
+            body.push(`${pad}        ${imgExpr}.draw_line(${kpOut}[_a][0], ${kpOut}[_a][1], ${kpOut}[_b][0], ${kpOut}[_b][1], color=(0, 255, 180))`);
+            body.push(`${pad}for (_kx, _ky, _ks) in ${kpOut}:`);
+            body.push(`${pad}    if _ks >= ${minScore}:`);
+            body.push(`${pad}        ${imgExpr}.draw_circle(_kx, _ky, 2, color=(255, 220, 0), fill=True)`);
           }
         }
         break;
       }
       case 'semantic_segmentation': {
-        const imgIn = resolveInput(node.id, 'image', 'None');
         const maskOut = outVar(node.id, 'mask');
         const regOut = outVar(node.id, 'regions');
-        const clsIdx = pyNum(node.params.classIndex, 1);
-        const thresh = pyNum(node.params.threshold, 128);
-        body.push(`    ${maskOut} = ${imgIn}`);
+        const clsOut = outVar(node.id, 'class_out');
+        const scoreOut = outVar(node.id, 'confidence');
+        const annOut = outVar(node.id, 'annotated');
+        const clsIdx = Math.max(0, Math.round(pyNum(node.params.classIndex, 1)));
+        const thresh = Math.max(0, Math.min(255, Math.round(pyNum(node.params.threshold, 128))));
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
+        body.push(`    ${maskOut} = None`);
         body.push(`    ${regOut} = []`);
-        body.push(`    if ${imgIn} is not None and net_${v} is not None:`);
-        body.push(`        _seg_list = net_${v}.segment(${imgIn})`);
+        body.push(`    ${clsOut}, ${scoreOut} = "", 0.0`);
+        body.push(`    if ${imgExpr} is not None and net_${v} is not None:`);
+        body.push(`        _seg_list = net_${v}.segment(${imgExpr})`);
         body.push(`        if len(_seg_list) > ${clsIdx}:`);
         body.push(`            ${maskOut} = _seg_list[${clsIdx}]`);
+        body.push(`            _seg_lbl = labels_${v}[${clsIdx}] if ${clsIdx} < len(labels_${v}) else ("cls_%d" % ${clsIdx})`);
+        body.push(`            _msx = ${imgExpr}.width() / max(1, ${maskOut}.width())`);
+        body.push(`            _msy = ${imgExpr}.height() / max(1, ${maskOut}.height())`);
         body.push(`            for _b in ${maskOut}.find_blobs([(${thresh}, 255)], pixels_threshold=60, merge=True):`);
-        body.push(`                ${regOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        body.push(`                try:`);
+        body.push(`                    _sc = float(${maskOut}.get_statistics(roi=_b.rect()).max()) / 255.0`);
+        body.push(`                except Exception:`);
+        body.push(`                    _sc = min(1.0, float(_b.density()))`);
+        body.push(`                _rx, _ry, _rw, _rh = _b.rect()`);
+        body.push(`                _sr = (int(_rx * _msx), int(_ry * _msy), max(1, int(_rw * _msx)), max(1, int(_rh * _msy)))`);
+        body.push(`                _scx, _scy = _sr[0] + _sr[2] // 2, _sr[1] + _sr[3] // 2`);
+        body.push(`                if not ${clsOut} or _sc > ${scoreOut}:`);
+        body.push(`                    ${clsOut}, ${scoreOut} = _seg_lbl, _sc`);
+        if (canDrawExpr === null) {
+          body.push(`                ${imgExpr}.draw_rectangle(_sr[0], _sr[1], _sr[2], _sr[3], color=(0, 220, 255), thickness=1)`);
+          body.push(`                ${imgExpr}.draw_string(_sr[0], max(0, _sr[1] - 8), "%s %.0f%%" % (_seg_lbl, _sc * 100.0), color=(0, 220, 255))`);
+        } else if (canDrawExpr !== 'False') {
+          body.push(`                if ${canDrawExpr}:`);
+          body.push(`                    ${imgExpr}.draw_rectangle(_sr[0], _sr[1], _sr[2], _sr[3], color=(0, 220, 255), thickness=1)`);
+          body.push(`                    ${imgExpr}.draw_string(_sr[0], max(0, _sr[1] - 8), "%s %.0f%%" % (_seg_lbl, _sc * 100.0), color=(0, 220, 255))`);
+        }
+        body.push(`                ${regOut}.append({"label": _seg_lbl, "score": _sc, "cx": _scx, "cy": _scy, "area": int(_b.area() * _msx * _msy), "rect": _sr})`);
         break;
       }
       case 'person_detector': {
@@ -1609,7 +1669,7 @@ export function compileFlowGraphToMicroPython(
           body.push(`                ${imgExpr}.draw_rectangle(_b.rect(), color=(0, 255, 0))`);
           body.push(`                ${imgExpr}.draw_cross(_b.cx(), _b.cy(), color=(0, 255, 0))`);
         }
-        body.push(`            ${detOut}.append({"cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
+        body.push(`            ${detOut}.append({"label": "blob", "score": min(1.0, float(_b.density())), "cx": _b.cx(), "cy": _b.cy(), "area": _b.area(), "rect": _b.rect()})`);
         break;
       }
       case 'optical_flow': {
@@ -1853,22 +1913,28 @@ export function compileFlowGraphToMicroPython(
         const annOut = outVar(node.id, 'annotated');
         const mode = String(node.params.mode ?? 'line_segments');
         const threshold = pyNum(node.params.threshold, 1000);
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${linesOut} = []`);
-        body.push(`    if ${annOut} is not None:`);
+        body.push(`    if ${imgExpr} is not None:`);
         if (mode === 'lines') {
-          body.push(`        for _l in ${annOut}.find_lines(threshold=${threshold}):`);
+          body.push(`        for _l in ${imgExpr}.find_lines(threshold=${threshold}):`);
         } else {
           const minMag = Math.max(0, Number((threshold / 100).toFixed(2)));
           body.push(
-            `        for _l in ${annOut}.find_line_segments(merge_distance=${pyNum(node.params.mergeDistance, 5)}, max_theta_diff=${pyNum(node.params.maxThetaDiff, 15)}):`
+            `        for _l in ${imgExpr}.find_line_segments(merge_distance=${pyNum(node.params.mergeDistance, 5)}, max_theta_diff=${pyNum(node.params.maxThetaDiff, 15)}):`
           );
           if (minMag > 0) {
             body.push(`            if _l.magnitude() < ${minMag}: continue`);
           }
         }
-        body.push(`            ${annOut}.draw_line(_l.line(), color=(255, 0, 0))`);
-        body.push(`            ${linesOut}.append({"line": _l.line(), "theta": _l.theta(), "rho": _l.rho(), "cx": (_l.x1() + _l.x2()) // 2, "cy": (_l.y1() + _l.y2()) // 2})`);
+        if (canDrawExpr === null) {
+          body.push(`            ${imgExpr}.draw_line(_l.line(), color=(255, 0, 0))`);
+        } else if (canDrawExpr !== 'False') {
+          body.push(`            if ${canDrawExpr}: ${imgExpr}.draw_line(_l.line(), color=(255, 0, 0))`);
+        }
+        body.push(`            ${linesOut}.append({"label": "line", "line": _l.line(), "theta": _l.theta(), "rho": _l.rho(), "cx": (_l.x1() + _l.x2()) // 2, "cy": (_l.y1() + _l.y2()) // 2})`);
         break;
       }
       case 'find_circles': {
@@ -1877,28 +1943,44 @@ export function compileFlowGraphToMicroPython(
         const rMin = Math.max(1, Math.round(pyNum(node.params.rMin, 6)));
         const rMax = Math.max(rMin, Math.round(pyNum(node.params.rMax, 45)));
         const rStep = Math.max(1, Math.round(pyNum(node.params.rStep, 2)));
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${cirOut} = []`);
-        body.push(`    if ${annOut} is not None:`);
+        body.push(`    if ${imgExpr} is not None:`);
         body.push(
-          `        for _c in ${annOut}.find_circles(threshold=${pyNum(node.params.threshold, 2000)}, r_min=${rMin}, r_max=${rMax}, r_step=${rStep}):`
+          `        for _c in ${imgExpr}.find_circles(threshold=${pyNum(node.params.threshold, 2000)}, r_min=${rMin}, r_max=${rMax}, r_step=${rStep}):`
         );
-        body.push(`            ${annOut}.draw_circle(_c.x(), _c.y(), _c.r(), color=(0, 255, 0))`);
-        body.push(`            ${cirOut}.append({"cx": _c.x(), "cy": _c.y(), "r": _c.r()})`);
+        if (canDrawExpr === null) {
+          body.push(`            ${imgExpr}.draw_circle(_c.x(), _c.y(), _c.r(), color=(0, 255, 0))`);
+        } else if (canDrawExpr !== 'False') {
+          body.push(`            if ${canDrawExpr}: ${imgExpr}.draw_circle(_c.x(), _c.y(), _c.r(), color=(0, 255, 0))`);
+        }
+        body.push(`            ${cirOut}.append({"label": "circle", "score": 1.0, "cx": _c.x(), "cy": _c.y(), "r": _c.r(), "rect": (max(0, _c.x() - _c.r()), max(0, _c.y() - _c.r()), _c.r() * 2, _c.r() * 2)})`);
         break;
       }
       case 'find_rects': {
         const rectsOut = outVar(node.id, 'rects');
         const annOut = outVar(node.id, 'annotated');
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${rectsOut} = []`);
-        body.push(`    if ${annOut} is not None:`);
-        body.push(`        for _r in ${annOut}.find_rects(threshold=${pyNum(node.params.threshold, 10000)}):`);
-        body.push(`            ${annOut}.draw_rectangle(_r.rect(), color=(255, 180, 0))`);
-        if (node.params.drawCorners !== false) {
-          body.push(`            for _p in _r.corners(): ${annOut}.draw_circle(_p[0], _p[1], 3, color=(0, 255, 0))`);
+        body.push(`    if ${imgExpr} is not None:`);
+        body.push(`        for _r in ${imgExpr}.find_rects(threshold=${pyNum(node.params.threshold, 10000)}):`);
+        if (canDrawExpr === null) {
+          body.push(`            ${imgExpr}.draw_rectangle(_r.rect(), color=(255, 180, 0))`);
+          if (node.params.drawCorners !== false) {
+            body.push(`            for _p in _r.corners(): ${imgExpr}.draw_circle(_p[0], _p[1], 3, color=(0, 255, 0))`);
+          }
+        } else if (canDrawExpr !== 'False') {
+          body.push(`            if ${canDrawExpr}:`);
+          body.push(`                ${imgExpr}.draw_rectangle(_r.rect(), color=(255, 180, 0))`);
+          if (node.params.drawCorners !== false) {
+            body.push(`                for _p in _r.corners(): ${imgExpr}.draw_circle(_p[0], _p[1], 3, color=(0, 255, 0))`);
+          }
         }
-        body.push(`            ${rectsOut}.append({"cx": _r.x() + _r.w() // 2, "cy": _r.y() + _r.h() // 2, "rect": _r.rect()})`);
+        body.push(`            ${rectsOut}.append({"label": "rect", "score": 1.0, "cx": _r.x() + _r.w() // 2, "cy": _r.y() + _r.h() // 2, "rect": _r.rect()})`);
         break;
       }
       case 'line_regression': {
@@ -1913,14 +1995,20 @@ export function compileFlowGraphToMicroPython(
         const rHi = regNums[1] ?? 60;
         const labLo = Math.max(0, Math.min(100, Math.round((rLo * 100) / 255)));
         const labHi = Math.max(0, Math.min(100, Math.round((rHi * 100) / 255)));
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${errOut}, ${thetaOut} = 0.0, 0.0`);
-        body.push(`    if ${annOut} is not None:`);
-        body.push(`        _rth_${v} = [(${rLo}, ${rHi})] if ${annOut}.bpp() == 1 else [(${labLo}, ${labHi}, -128, 127, -128, 127)]`);
-        body.push(`        _reg = ${annOut}.get_regression(_rth_${v}, robust=${pyBool(node.params.robust, true)})`);
+        body.push(`    if ${imgExpr} is not None:`);
+        body.push(`        _rth_${v} = [(${rLo}, ${rHi})] if ${imgExpr}.bpp() == 1 else [(${labLo}, ${labHi}, -128, 127, -128, 127)]`);
+        body.push(`        _reg = ${imgExpr}.get_regression(_rth_${v}, robust=${pyBool(node.params.robust, true)})`);
         body.push(`        if _reg:`);
-        body.push(`            ${annOut}.draw_line(_reg.line(), color=(255, 255, 0), thickness=2)`);
-        body.push(`            ${errOut} = float(abs(_reg.rho()) - ${annOut}.width() / 2.0)`);
+        if (canDrawExpr === null) {
+          body.push(`            ${imgExpr}.draw_line(_reg.line(), color=(255, 255, 0), thickness=2)`);
+        } else if (canDrawExpr !== 'False') {
+          body.push(`            if ${canDrawExpr}: ${imgExpr}.draw_line(_reg.line(), color=(255, 255, 0), thickness=2)`);
+        }
+        body.push(`            ${errOut} = float(abs(_reg.rho()) - ${imgExpr}.width() / 2.0)`);
         body.push(`            ${thetaOut} = float(_reg.theta() - 180 if _reg.theta() > 90 else _reg.theta())`);
         break;
       }
@@ -1932,13 +2020,21 @@ export function compileFlowGraphToMicroPython(
         const fx = pyNum(node.params.fx, 120.0);
         const fy = pyNum(node.params.fy, 120.0);
         const tagSizeMm = Math.max(1, pyNum(node.params.tagSizeMm, 50));
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${tagsOut}, ${poseOut} = [], None`);
-        body.push(`    if ${annOut} is not None:`);
-        body.push(`        for _tag in ${annOut}.find_apriltags(families=image.${fam}, fx=${fx}, fy=${fy}, cx=${annOut}.width() // 2, cy=${annOut}.height() // 2):`);
-        body.push(`            ${annOut}.draw_rectangle(_tag.rect(), color=(0, 255, 0))`);
-        body.push(`            ${annOut}.draw_cross(_tag.cx(), _tag.cy(), color=(0, 255, 0))`);
-        body.push(`            _tp = {"id": _tag.id(), "cx": _tag.cx(), "cy": _tag.cy(), "tx_mm": round(_tag.x_translation() * ${tagSizeMm}, 1), "ty_mm": round(_tag.y_translation() * ${tagSizeMm}, 1), "tz_mm": round(_tag.z_translation() * ${tagSizeMm}, 1), "rx": round(math.degrees(_tag.x_rotation()), 1), "ry": round(math.degrees(_tag.y_rotation()), 1), "rz": round(math.degrees(_tag.z_rotation()), 1)}`);
+        body.push(`    if ${imgExpr} is not None:`);
+        body.push(`        for _tag in ${imgExpr}.find_apriltags(families=image.${fam}, fx=${fx}, fy=${fy}, cx=${imgExpr}.width() // 2, cy=${imgExpr}.height() // 2):`);
+        if (canDrawExpr === null) {
+          body.push(`            ${imgExpr}.draw_rectangle(_tag.rect(), color=(0, 255, 0))`);
+          body.push(`            ${imgExpr}.draw_cross(_tag.cx(), _tag.cy(), color=(0, 255, 0))`);
+        } else if (canDrawExpr !== 'False') {
+          body.push(`            if ${canDrawExpr}:`);
+          body.push(`                ${imgExpr}.draw_rectangle(_tag.rect(), color=(0, 255, 0))`);
+          body.push(`                ${imgExpr}.draw_cross(_tag.cx(), _tag.cy(), color=(0, 255, 0))`);
+        }
+        body.push(`            _tp = {"id": _tag.id(), "label": "TAG:%d" % _tag.id(), "score": 1.0, "rect": _tag.rect(), "cx": _tag.cx(), "cy": _tag.cy(), "tx_mm": round(_tag.x_translation() * ${tagSizeMm}, 1), "ty_mm": round(_tag.y_translation() * ${tagSizeMm}, 1), "tz_mm": round(_tag.z_translation() * ${tagSizeMm}, 1), "rx": round(math.degrees(_tag.x_rotation()), 1), "ry": round(math.degrees(_tag.y_rotation()), 1), "rz": round(math.degrees(_tag.z_rotation()), 1)}`);
         body.push(`            ${tagsOut}.append(_tp)`);
         body.push(`            ${poseOut} = _tp`);
         break;
@@ -1954,15 +2050,21 @@ export function compileFlowGraphToMicroPython(
             : codeType === 'DATAMATRIX'
               ? 'find_datamatrices'
               : 'find_qrcodes';
-        pushMutatingImageRef(node.id, 'image', annOut, body);
+        const { imgExpr, canDrawExpr } = pushMutatingImageRef(node.id, 'image', annOut, body, {
+          annotatedPortId: 'annotated',
+        });
         body.push(`    ${payloadOut}, ${codesOut} = "", []`);
-        body.push(`    if ${annOut} is not None:`);
-        body.push(`        for _c in ${annOut}.${method}():`);
-        if (node.params.drawBox !== false) {
-          body.push(`            ${annOut}.draw_rectangle(_c.rect(), color=(0, 255, 255))`);
+        body.push(`    if ${imgExpr} is not None:`);
+        body.push(`        for _c in ${imgExpr}.${method}():`);
+        if (node.params.drawBox !== false && canDrawExpr !== 'False') {
+          if (canDrawExpr === null) {
+            body.push(`            ${imgExpr}.draw_rectangle(_c.rect(), color=(0, 255, 255))`);
+          } else {
+            body.push(`            if ${canDrawExpr}: ${imgExpr}.draw_rectangle(_c.rect(), color=(0, 255, 255))`);
+          }
         }
         body.push(`            ${payloadOut} = _c.payload()`);
-        body.push(`            ${codesOut}.append({"payload": ${payloadOut}, "rect": _c.rect(), "cx": _c.x() + _c.w() // 2, "cy": _c.y() + _c.h() // 2})`);
+        body.push(`            ${codesOut}.append({"label": ${payloadOut}, "payload": ${payloadOut}, "score": 1.0, "rect": _c.rect(), "cx": _c.x() + _c.w() // 2, "cy": _c.y() + _c.h() // 2})`);
         break;
       }
 
@@ -2019,15 +2121,17 @@ export function compileFlowGraphToMicroPython(
             body.push(`    ${imgOut}.draw_rectangle(max(0, _lcd_tx_${v} - 2), max(0, _lcd_ty_${v} - 1), max(1, _lcd_tw_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
             body.push(`    ${imgOut}.draw_string(_lcd_tx_${v}, _lcd_ty_${v}, ${pyStr(clipped)}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
           });
-          body.push(`    if ${overlayIn} is not None:`);
-          const ovrY = Math.min(Math.max(0, h - lineH), textY + textLines.length * lineH + 2);
-          body.push(`        _lcd_ovr_${v} = str(${overlayIn})[:26]`);
-          body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
-          body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - ${10 * fontScale}), ${ovrY}))`);
-          body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * ${charW} + 4)`);
-          body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
-          body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
-        } else {
+          if (overlayIn !== 'None') {
+            body.push(`    if ${overlayIn} is not None:`);
+            const ovrY = Math.min(Math.max(0, h - lineH), textY + textLines.length * lineH + 2);
+            body.push(`        _lcd_ovr_${v} = str(${overlayIn})[:26]`);
+            body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
+            body.push(`        _lcd_oy_${v} = max(0, min(max(0, ${imgOut}.height() - ${10 * fontScale}), ${ovrY}))`);
+            body.push(`        _lcd_ow_${v} = min(${imgOut}.width() - max(0, _lcd_ox_${v} - 2), len(_lcd_ovr_${v}) * ${charW} + 4)`);
+            body.push(`        ${imgOut}.draw_rectangle(max(0, _lcd_ox_${v} - 2), max(0, _lcd_oy_${v} - 1), max(1, _lcd_ow_${v}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+            body.push(`        ${imgOut}.draw_string(_lcd_ox_${v}, _lcd_oy_${v}, _lcd_ovr_${v}, color=(${tr}, ${tg}, ${tb})${scaleArg})`);
+          }
+        } else if (overlayIn !== 'None') {
           body.push(`    if ${overlayIn} is not None:`);
           body.push(`        _lcd_ovr_${v} = str(${overlayIn})[:26]`);
           body.push(`        _lcd_ox_${v} = max(0, min(max(0, ${imgOut}.width() - ${charW}), ${textX}))`);
@@ -2121,6 +2225,7 @@ export function compileFlowGraphToMicroPython(
         const valIn = resolveInput(node.id, 'value', '0.0');
         const detIn = resolveInput(node.id, 'detections', '[]');
         const kptIn = resolveInput(node.id, 'keypoints', '[]');
+        const maskIn = resolveInput(node.id, 'mask', 'None');
         const imgOut = outVar(node.id, 'image');
         const layers = parseCustomDrawingLayers(node.params.layersJson);
 
@@ -2229,7 +2334,7 @@ export function compileFlowGraphToMicroPython(
             body.push(`            _r, _dl, _ds = None, "", None`);
             body.push(`            if isinstance(_d, dict):`);
             body.push(`                _r = _d.get("rect") or (_d.get("x"), _d.get("y"), _d.get("w"), _d.get("h"))`);
-            body.push(`                _dl = str(_d.get("label") or _d.get("class") or _d.get("name") or "")`);
+            body.push(`                _dl = str(_d.get("label") or _d.get("class") or _d.get("name") or _d.get("payload") or (("ID:%s" % _d.get("id")) if _d.get("id") is not None else ""))`);
             body.push(`                _ds = _d.get("score") if _d.get("score") is not None else _d.get("confidence")`);
             body.push(`            elif hasattr(_d, "rect"):`);
             body.push(`                _r = _d.rect()`);
@@ -2259,18 +2364,52 @@ export function compileFlowGraphToMicroPython(
             const [kr, kg, kb] = resolveDrawingRgbTuple(layer.color, [56, 189, 248]);
             const [lr, lg, lb] = resolveDrawingRgbTuple(layer.lineColor, [56, 189, 248]);
             const rad = Math.max(1, Math.min(10, Math.round(layer.radius)));
+            const minScore = Math.max(0, Math.min(1, Number(layer.minScore ?? 0.35)));
             body.push(`        _kpts_${v}_${idx} = []`);
             body.push(`        for _kp in keypoints:`);
             body.push(`            if isinstance(_kp, dict) and "x" in _kp and "y" in _kp:`);
-            body.push(`                _kpts_${v}_${idx}.append((int(_kp["x"]), int(_kp["y"])))`);
+            body.push(`                _ksc = float(_kp.get("score", 1.0)) if _kp.get("score") is not None else 1.0`);
+            body.push(`                _kpts_${v}_${idx}.append((int(_kp["x"]), int(_kp["y"]), _ksc))`);
             body.push(`            elif isinstance(_kp, (list, tuple)) and len(_kp) >= 2:`);
-            body.push(`                _kpts_${v}_${idx}.append((int(_kp[0]), int(_kp[1])))`);
+            body.push(`                _ksc = float(_kp[2]) if len(_kp) >= 3 else 1.0`);
+            body.push(`                _kpts_${v}_${idx}.append((int(_kp[0]), int(_kp[1]), _ksc))`);
             if (layer.drawSkeleton) {
-              body.push(`        for _ki in range(len(_kpts_${v}_${idx}) - 1):`);
-              body.push(`            ${imgOut}.draw_line(_kpts_${v}_${idx}[_ki][0], _kpts_${v}_${idx}[_ki][1], _kpts_${v}_${idx}[_ki + 1][0], _kpts_${v}_${idx}[_ki + 1][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+              if (layer.skeletonPreset !== 'sequential') {
+                body.push(`        _edges_${v}_${idx} = _POSE_EDGES_MAP.get(${pyStr(layer.skeletonPreset)}, _POSE_EDGES)`);
+                body.push(`        for (_ka, _kb) in _edges_${v}_${idx}:`);
+                body.push(`            if _ka < len(_kpts_${v}_${idx}) and _kb < len(_kpts_${v}_${idx}) and _kpts_${v}_${idx}[_ka][2] >= ${minScore} and _kpts_${v}_${idx}[_kb][2] >= ${minScore}:`);
+                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ka][0], _kpts_${v}_${idx}[_ka][1], _kpts_${v}_${idx}[_kb][0], _kpts_${v}_${idx}[_kb][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+              } else {
+                body.push(`        for _ki in range(len(_kpts_${v}_${idx}) - 1):`);
+                body.push(`            if _kpts_${v}_${idx}[_ki][2] >= ${minScore} and _kpts_${v}_${idx}[_ki + 1][2] >= ${minScore}:`);
+                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ki][0], _kpts_${v}_${idx}[_ki][1], _kpts_${v}_${idx}[_ki + 1][0], _kpts_${v}_${idx}[_ki + 1][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+              }
             }
-            body.push(`        for _px, _py in _kpts_${v}_${idx}:`);
-            body.push(`            ${imgOut}.draw_circle(_px, _py, ${rad}, color=(${kr}, ${kg}, ${kb}), fill=True)`);
+            body.push(`        for _px, _py, _psc in _kpts_${v}_${idx}:`);
+            body.push(`            if _psc >= ${minScore}:`);
+            body.push(`                ${imgOut}.draw_circle(_px, _py, ${rad}, color=(${kr}, ${kg}, ${kb}), fill=True)`);
+          } else if (layer.type === 'mask') {
+            if (maskIn !== 'None') {
+              const [mr, mg, mb] = resolveDrawingRgbTuple(layer.color, [34, 211, 238]);
+              const mThresh = Math.max(1, Math.min(255, Math.round(layer.threshold)));
+              const mLabLo = Math.max(0, Math.min(100, Math.round((mThresh * 100) / 255)));
+              body.push(`        if ${maskIn} is not None:`);
+              body.push(`            _msx_${v}_${idx} = ${imgOut}.width() / max(1, ${maskIn}.width())`);
+              body.push(`            _msy_${v}_${idx} = ${imgOut}.height() / max(1, ${maskIn}.height())`);
+              body.push(`            _mth_${v}_${idx} = [(${mThresh}, 255)] if ${maskIn}.bpp() == 1 else [(${mLabLo}, 100, -128, 127, -128, 127)]`);
+              body.push(`            for _mb in ${maskIn}.find_blobs(_mth_${v}_${idx}, pixels_threshold=16, merge=True):`);
+              body.push(`                _mx, _my, _mw, _mh = _mb.rect()`);
+              body.push(`                _dx, _dy = int(_mx * _msx_${v}_${idx}), int(_my * _msy_${v}_${idx})`);
+              body.push(`                _dw, _dh = max(1, int(_mw * _msx_${v}_${idx})), max(1, int(_mh * _msy_${v}_${idx}))`);
+              if (layer.opacity >= 0.5) {
+                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(${mr}, ${mg}, ${mb}), fill=True)`);
+              } else if (layer.drawOutline) {
+                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(${mr}, ${mg}, ${mb}), thickness=1)`);
+              }
+              if (layer.drawOutline && layer.opacity >= 0.5) {
+                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(255, 255, 255), thickness=1)`);
+              }
+            }
           } else if (layer.type === 'text') {
             const [tr, tg, tb] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
             const [br, bg, bb] = resolveDrawingRgbTuple(layer.bgColor, [0, 0, 0]);
