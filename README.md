@@ -21,6 +21,11 @@
 
 <br />
 
+<img src="./docs/hardware-inference-stm32h743.png" alt="Live On-Device Inference on WeAct Studio Mini STM32H743VIT6 running OpenMV v4.4.1 with ST7735 0.96-inch TFT LCD" width="72%" />
+<sub><b>On-Device Hardware Proof</b> — Live FOMO inference running directly on the <b>WeAct Studio Mini STM32H743VIT6</b> (OpenMV v4.4.1 + MicroSD) with red corner-bracket overlay rendered on the onboard 0.96″ ST7735 LCD</sub>
+
+<br /><br />
+
 <img src="./docs/screenshot-live-red.png" alt="Embedded Vision Studio — Live Node Flow IDE, Red FOMO Detection (68%), Dynamic Custom Drawing & STM32H743 ST7735 Twin" width="100%" />
 <sub><b>Node Flow IDE (Live Hardware)</b> — FOMO Object Detection + Custom Drawing dynamic red rule (<code>Red 68%</code>) mirrored on the 0.96″ ST7735 twin &amp; USB Debug Stream</sub>
 
