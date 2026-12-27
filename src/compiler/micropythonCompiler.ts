@@ -1,6 +1,9 @@
 import { FlowEdge, FlowNode, GraphProblem, Stm32PinConfig } from '../types/studio';
 import { resolveLcdRgbTuple } from '../hardware/st7735TwinRenderer';
 import {
+  ColorRuleMicroPythonVars,
+  compileColorRulesToMicroPython,
+  compileLabelOverrideRulesToMicroPython,
   compileTemplateToMicroPython,
   parseCustomDrawingLayers,
   resolveDrawingRgbTuple,
@@ -2269,44 +2272,131 @@ export function compileFlowGraphToMicroPython(
         body.push(`        count = len(boxes)`);
         body.push(`        frame = frame_idx`);
 
+        const hasAnyColorRules = layers.some(
+          (l) => l.visible && Array.isArray(l.colorRules) && l.colorRules.length > 0
+        );
+        const hasExtendedTemplateVars = layers.some(
+          (l) =>
+            l.visible &&
+            l.type === 'text' &&
+            /\{\{[^}]*\b(pct|w|h|area|x|y|cx|cy)\b/.test(l.text)
+        );
+        const baseRuleVars: ColorRuleMicroPythonVars = {
+          label: 'label',
+          score: hasAnyColorRules || hasExtendedTemplateVars ? `_cd_score_${v}` : 'score',
+          pct: `_cd_pct_${v}`,
+          value: 'value',
+          w: `_cd_bw_${v}`,
+          h: `_cd_bh_${v}`,
+          area: `_cd_barea_${v}`,
+          x: `_cd_bx_${v}`,
+          y: `_cd_by_${v}`,
+          cx: `_cd_bcx_${v}`,
+          cy: `_cd_bcy_${v}`,
+          count: 'count',
+          fps: 'fps',
+        };
+        if (hasAnyColorRules || hasExtendedTemplateVars) {
+          body.push(`        _cd_score_${v} = (score / 100.0) if score > 1.0 else score`);
+          body.push(`        _cd_pct_${v} = score if score > 1.0 else (score * 100.0)`);
+          body.push(`        _cd_bx_${v}, _cd_by_${v}, _cd_bw_${v}, _cd_bh_${v} = 0, 0, 0, 0`);
+          body.push(`        if len(boxes) > 0:`);
+          body.push(`            _b0_${v} = boxes[0]`);
+          body.push(`            _r0_${v} = None`);
+          body.push(`            if isinstance(_b0_${v}, dict):`);
+          body.push(`                _r0_${v} = _b0_${v}.get("rect") or (_b0_${v}.get("x"), _b0_${v}.get("y"), _b0_${v}.get("w"), _b0_${v}.get("h"))`);
+          body.push(`            elif hasattr(_b0_${v}, "rect"):`);
+          body.push(`                _r0_${v} = _b0_${v}.rect()`);
+          body.push(`            elif isinstance(_b0_${v}, (list, tuple)) and len(_b0_${v}) >= 4:`);
+          body.push(`                _r0_${v} = _b0_${v}`);
+          body.push(`            if _r0_${v} and len(_r0_${v}) >= 4 and _r0_${v}[0] is not None and _r0_${v}[1] is not None and _r0_${v}[2] is not None and _r0_${v}[3] is not None:`);
+          body.push(`                _cd_bx_${v}, _cd_by_${v}, _cd_bw_${v}, _cd_bh_${v} = int(_r0_${v}[0]), int(_r0_${v}[1]), max(0, int(_r0_${v}[2])), max(0, int(_r0_${v}[3]))`);
+          body.push(`        _cd_bcx_${v} = _cd_bx_${v} + (_cd_bw_${v} / 2.0)`);
+          body.push(`        _cd_bcy_${v} = _cd_by_${v} + (_cd_bh_${v} / 2.0)`);
+          body.push(`        _cd_barea_${v} = _cd_bw_${v} * _cd_bh_${v}`);
+        }
+
         let emittedDraw = false;
         layers.forEach((layer, idx) => {
           if (!layer.visible) return;
           emittedDraw = true;
+          const layerHasRules = Array.isArray(layer.colorRules) && layer.colorRules.length > 0;
           if (layer.type === 'rect') {
-            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [0, 255, 255]);
-            const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [0, 255, 255]);
+            const baseStroke: [number, number, number] = resolveDrawingRgbTuple(layer.color, [0, 255, 255]);
+            const baseFill: [number, number, number] = resolveDrawingRgbTuple(layer.fillColor, [0, 255, 255]);
             const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            let strokeColorExpr = `(${baseStroke[0]}, ${baseStroke[1]}, ${baseStroke[2]})`;
+            let fillColorExpr = `(${baseFill[0]}, ${baseFill[1]}, ${baseFill[2]})`;
+            if (layerHasRules) {
+              const sVar = `_sc_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'rect', 'primary', baseStroke, sVar, baseRuleVars, '        '));
+              strokeColorExpr = sVar;
+              if (layer.fill) {
+                const fVar = `_fc_${v}_${idx}`;
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'rect', 'primary', baseFill, fVar, baseRuleVars, '        '));
+                fillColorExpr = fVar;
+              }
+            }
             body.push(`        _rx_${v}_${idx} = int(${Math.round(layer.x)} * _sx_${v})`);
             body.push(`        _ry_${v}_${idx} = int(${Math.round(layer.y)} * _sy_${v})`);
             body.push(`        _rw_${v}_${idx} = max(1, int(${Math.round(layer.w)} * _sx_${v}))`);
             body.push(`        _rh_${v}_${idx} = max(1, int(${Math.round(layer.h)} * _sy_${v}))`);
             if (layer.fill) {
-              body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=(${fr}, ${fg}, ${fb}), fill=True)`);
+              body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=${fillColorExpr}, fill=True)`);
             }
-            body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            body.push(`        ${imgOut}.draw_rectangle(_rx_${v}_${idx}, _ry_${v}_${idx}, _rw_${v}_${idx}, _rh_${v}_${idx}, color=${strokeColorExpr}, thickness=${thick})`);
           } else if (layer.type === 'circle') {
-            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
-            const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
+            const baseStroke: [number, number, number] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
+            const baseFill: [number, number, number] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
             const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            let strokeColorExpr = `(${baseStroke[0]}, ${baseStroke[1]}, ${baseStroke[2]})`;
+            let fillColorExpr = `(${baseFill[0]}, ${baseFill[1]}, ${baseFill[2]})`;
+            if (layerHasRules) {
+              const sVar = `_sc_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'circle', 'primary', baseStroke, sVar, baseRuleVars, '        '));
+              strokeColorExpr = sVar;
+              if (layer.fill) {
+                const fVar = `_fc_${v}_${idx}`;
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'circle', 'primary', baseFill, fVar, baseRuleVars, '        '));
+                fillColorExpr = fVar;
+              }
+            }
             body.push(`        _cx_${v}_${idx} = int(${Math.round(layer.cx)} * _sx_${v})`);
             body.push(`        _cy_${v}_${idx} = int(${Math.round(layer.cy)} * _sy_${v})`);
             body.push(`        _cr_${v}_${idx} = max(1, int(${Math.round(layer.r)} * _sa_${v}))`);
             if (layer.fill) {
-              body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=(${fr}, ${fg}, ${fb}), fill=True)`);
+              body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=${fillColorExpr}, fill=True)`);
             }
-            body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            body.push(`        ${imgOut}.draw_circle(_cx_${v}_${idx}, _cy_${v}_${idx}, _cr_${v}_${idx}, color=${strokeColorExpr}, thickness=${thick})`);
           } else if (layer.type === 'line') {
-            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
+            const baseStroke: [number, number, number] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
             const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
-            body.push(`        ${imgOut}.draw_line(int(${Math.round(layer.x1)} * _sx_${v}), int(${Math.round(layer.y1)} * _sy_${v}), int(${Math.round(layer.x2)} * _sx_${v}), int(${Math.round(layer.y2)} * _sy_${v}), color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            let strokeColorExpr = `(${baseStroke[0]}, ${baseStroke[1]}, ${baseStroke[2]})`;
+            if (layerHasRules) {
+              const sVar = `_sc_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'line', 'primary', baseStroke, sVar, baseRuleVars, '        '));
+              strokeColorExpr = sVar;
+            }
+            body.push(`        ${imgOut}.draw_line(int(${Math.round(layer.x1)} * _sx_${v}), int(${Math.round(layer.y1)} * _sy_${v}), int(${Math.round(layer.x2)} * _sx_${v}), int(${Math.round(layer.y2)} * _sy_${v}), color=${strokeColorExpr}, thickness=${thick})`);
           } else if (layer.type === 'freehand' && layer.points.length >= 2) {
-            const [sr, sg, sb] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
+            const baseStroke: [number, number, number] = resolveDrawingRgbTuple(layer.color, [255, 255, 0]);
             const thick = Math.max(1, Math.min(6, Math.round(layer.thickness)));
+            let strokeColorExpr = `(${baseStroke[0]}, ${baseStroke[1]}, ${baseStroke[2]})`;
+            if (layerHasRules) {
+              const sVar = `_sc_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'freehand', 'primary', baseStroke, sVar, baseRuleVars, '        '));
+              strokeColorExpr = sVar;
+            }
             const ptsPy = layer.points.slice(0, 64).map(([px, py]) => `(int(${Math.round(px)} * _sx_${v}), int(${Math.round(py)} * _sy_${v}))`).join(', ');
             body.push(`        _pts_${v}_${idx} = [${ptsPy}]`);
             if (layer.closed && layer.fill && layer.points.length >= 3) {
-              const [fr, fg, fb] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
+              const baseFill: [number, number, number] = resolveDrawingRgbTuple(layer.fillColor, [255, 255, 0]);
+              let fillColorExpr = `(${baseFill[0]}, ${baseFill[1]}, ${baseFill[2]})`;
+              if (layerHasRules) {
+                const fVar = `_fc_${v}_${idx}`;
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'freehand', 'primary', baseFill, fVar, baseRuleVars, '        '));
+                fillColorExpr = fVar;
+              }
               body.push(`        _ymin = max(0, min(p[1] for p in _pts_${v}_${idx}))`);
               body.push(`        _ymax = min(${imgOut}.height() - 1, max(p[1] for p in _pts_${v}_${idx}))`);
               body.push(`        for _sy in range(_ymin, _ymax + 1):`);
@@ -2318,15 +2408,15 @@ export function compileFlowGraphToMicroPython(
               body.push(`                    _xs.append(max(0, min(${imgOut}.width() - 1, int(_x1 + (_sy - _y1) * (_x2 - _x1) / (_y2 - _y1)))))`);
               body.push(`            _xs.sort()`);
               body.push(`            for _k in range(0, len(_xs) - 1, 2):`);
-              body.push(`                ${imgOut}.draw_line(_xs[_k], _sy, _xs[_k + 1], _sy, color=(${fr}, ${fg}, ${fb}), thickness=1)`);
+              body.push(`                ${imgOut}.draw_line(_xs[_k], _sy, _xs[_k + 1], _sy, color=${fillColorExpr}, thickness=1)`);
             }
             body.push(`        for _i in range(len(_pts_${v}_${idx}) - 1):`);
-            body.push(`            ${imgOut}.draw_line(_pts_${v}_${idx}[_i][0], _pts_${v}_${idx}[_i][1], _pts_${v}_${idx}[_i + 1][0], _pts_${v}_${idx}[_i + 1][1], color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+            body.push(`            ${imgOut}.draw_line(_pts_${v}_${idx}[_i][0], _pts_${v}_${idx}[_i][1], _pts_${v}_${idx}[_i + 1][0], _pts_${v}_${idx}[_i + 1][1], color=${strokeColorExpr}, thickness=${thick})`);
             if (layer.closed) {
-              body.push(`        ${imgOut}.draw_line(_pts_${v}_${idx}[-1][0], _pts_${v}_${idx}[-1][1], _pts_${v}_${idx}[0][0], _pts_${v}_${idx}[0][1], color=(${sr}, ${sg}, ${sb}), thickness=${thick})`);
+              body.push(`        ${imgOut}.draw_line(_pts_${v}_${idx}[-1][0], _pts_${v}_${idx}[-1][1], _pts_${v}_${idx}[0][0], _pts_${v}_${idx}[0][1], color=${strokeColorExpr}, thickness=${thick})`);
             }
           } else if (layer.type === 'detections') {
-            const [br, bg, bb] = resolveDrawingRgbTuple(layer.color, [0, 255, 136]);
+            const baseRgb: [number, number, number] = resolveDrawingRgbTuple(layer.color, [0, 255, 136]);
             const thick = Math.max(1, Math.min(5, Math.round(layer.thickness)));
             const fScale = Math.max(1, Math.min(4, Math.round(layer.fontSize)));
             const sArg = fScale > 1 ? `, scale=${fScale}` : '';
@@ -2338,33 +2428,103 @@ export function compileFlowGraphToMicroPython(
             body.push(`                _ds = _d.get("score") if _d.get("score") is not None else _d.get("confidence")`);
             body.push(`            elif hasattr(_d, "rect"):`);
             body.push(`                _r = _d.rect()`);
-            body.push(`            if _r and len(_r) >= 4 and _r[0] is not None:`);
+            body.push(`            elif isinstance(_d, (list, tuple)) and len(_d) >= 4:`);
+            body.push(`                _r = _d`);
+            body.push(`            if _r and len(_r) >= 4 and _r[0] is not None and _r[1] is not None and _r[2] is not None and _r[3] is not None:`);
             body.push(`                _rx, _ry, _rw, _rh = int(_r[0]), int(_r[1]), max(1, int(_r[2])), max(1, int(_r[3]))`);
+            let boxColExpr = `(${baseRgb[0]}, ${baseRgb[1]}, ${baseRgb[2]})`;
+            let txtColExpr = boxColExpr;
+            let detVarsForLabel: ColorRuleMicroPythonVars | null = null;
+            if (layerHasRules) {
+              const lblV = `_db_lbl_${v}_${idx}`;
+              const scRawV = `_db_sraw_${v}_${idx}`;
+              const scV = `_db_sc_${v}_${idx}`;
+              const pctV = `_db_pct_${v}_${idx}`;
+              const cxV = `_db_cx_${v}_${idx}`;
+              const cyV = `_db_cy_${v}_${idx}`;
+              const areaV = `_db_area_${v}_${idx}`;
+              const bColV = `_db_col_${v}_${idx}`;
+              const tColV = `_dt_col_${v}_${idx}`;
+              body.push(`                ${lblV} = _dl if _dl else label`);
+              body.push(`                try:`);
+              body.push(`                    ${scRawV} = float(_ds) if _ds is not None else score`);
+              body.push(`                except Exception:`);
+              body.push(`                    ${scRawV} = score`);
+              body.push(`                ${scV} = (${scRawV} / 100.0) if ${scRawV} > 1.0 else ${scRawV}`);
+              body.push(`                ${pctV} = ${scRawV} if ${scRawV} > 1.0 else (${scRawV} * 100.0)`);
+              body.push(`                ${cxV} = _rx + (_rw / 2.0)`);
+              body.push(`                ${cyV} = _ry + (_rh / 2.0)`);
+              body.push(`                ${areaV} = _rw * _rh`);
+              const detVars: ColorRuleMicroPythonVars = {
+                ...baseRuleVars,
+                label: lblV,
+                score: scV,
+                pct: pctV,
+                w: '_rw',
+                h: '_rh',
+                area: areaV,
+                x: '_rx',
+                y: '_ry',
+                cx: cxV,
+                cy: cyV,
+              };
+              detVarsForLabel = detVars;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'detections', 'box', baseRgb, bColV, detVars, '                '));
+              boxColExpr = bColV;
+              if (layer.showLabel) {
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'detections', 'text', baseRgb, tColV, detVars, '                '));
+                txtColExpr = tColV;
+              }
+            }
             if (layer.drawMode === 'box') {
-              body.push(`                ${imgOut}.draw_rectangle(_rx, _ry, _rw, _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_rectangle(_rx, _ry, _rw, _rh, color=${boxColExpr}, thickness=${thick})`);
             } else if (layer.drawMode === 'corners') {
               body.push(`                _cl = max(4, min(_rw, _rh) // 4)`);
-              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx + _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw - _cl, _ry, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw, _ry + _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx + _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw - _cl, _ry + _rh, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
-              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw, _ry + _rh - _cl, color=(${br}, ${bg}, ${bb}), thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx + _cl, _ry, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry, _rx, _ry + _cl, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw - _cl, _ry, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry, _rx + _rw, _ry + _cl, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx + _cl, _ry + _rh, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx, _ry + _rh, _rx, _ry + _rh - _cl, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw - _cl, _ry + _rh, color=${boxColExpr}, thickness=${thick})`);
+              body.push(`                ${imgOut}.draw_line(_rx + _rw, _ry + _rh, _rx + _rw, _ry + _rh - _cl, color=${boxColExpr}, thickness=${thick})`);
             } else {
-              body.push(`                ${imgOut}.draw_cross(_rx + _rw // 2, _ry + _rh // 2, color=(${br}, ${bg}, ${bb}), size=5)`);
+              body.push(`                ${imgOut}.draw_cross(_rx + _rw // 2, _ry + _rh // 2, color=${boxColExpr}, size=5)`);
             }
             if (layer.showLabel) {
-              body.push(`                if _dl or _ds is not None:`);
-              body.push(`                    _dt = ("%s %.0f%%" % (_dl, float(_ds) * 100.0)) if (_ds is not None and float(_ds) <= 1.0) else (_dl if _dl else str(_ds))`);
-              body.push(`                    ${imgOut}.draw_string(_rx, max(0, _ry - ${10 * fScale}), _dt[:24], color=(${br}, ${bg}, ${bb})${sArg})`);
+              const hasDetLabelOverride = Boolean(layer.colorRules?.some((r) => r.target === 'label'));
+              if (hasDetLabelOverride && detVarsForLabel) {
+                const defaultDetLabelExpr = `(("%s %.0f%%" % (_dl, ${detVarsForLabel.pct})) if _ds is not None else _dl).strip() if (_dl or _ds is not None) else ""`;
+                body.push(...compileLabelOverrideRulesToMicroPython(layer.colorRules, 'detections', '_dt', detVarsForLabel, defaultDetLabelExpr, '                ', 32));
+                body.push(`                if _dt:`);
+                body.push(`                    ${imgOut}.draw_string(_rx, max(0, _ry - ${10 * fScale}), _dt[:32], color=${txtColExpr}${sArg})`);
+              } else {
+                body.push(`                if _dl or _ds is not None:`);
+                body.push(`                    try:`);
+                body.push(`                        _dt = (("%s %.0f%%" % (_dl, float(_ds) * 100.0)) if (_ds is not None and float(_ds) <= 1.0) else (("%s %.0f%%" % (_dl, float(_ds))) if _ds is not None else _dl)).strip()`);
+                body.push(`                    except Exception:`);
+                body.push(`                        _dt = _dl`);
+                body.push(`                    if _dt:`);
+                body.push(`                        ${imgOut}.draw_string(_rx, max(0, _ry - ${10 * fScale}), _dt[:32], color=${txtColExpr}${sArg})`);
+              }
             }
           } else if (layer.type === 'keypoints') {
-            const [kr, kg, kb] = resolveDrawingRgbTuple(layer.color, [56, 189, 248]);
-            const [lr, lg, lb] = resolveDrawingRgbTuple(layer.lineColor, [56, 189, 248]);
+            const baseKpt: [number, number, number] = resolveDrawingRgbTuple(layer.color, [56, 189, 248]);
+            const baseLine: [number, number, number] = resolveDrawingRgbTuple(layer.lineColor, [56, 189, 248]);
             const rad = Math.max(1, Math.min(10, Math.round(layer.radius)));
             const minScore = Math.max(0, Math.min(1, Number(layer.minScore ?? 0.35)));
+            let kptColExpr = `(${baseKpt[0]}, ${baseKpt[1]}, ${baseKpt[2]})`;
+            let lineColExpr = `(${baseLine[0]}, ${baseLine[1]}, ${baseLine[2]})`;
+            if (layerHasRules) {
+              const kVar = `_kc_${v}_${idx}`;
+              const lVar = `_klc_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'keypoints', 'primary', baseKpt, kVar, baseRuleVars, '        '));
+              kptColExpr = kVar;
+              if (layer.drawSkeleton) {
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'keypoints', 'primary', baseLine, lVar, baseRuleVars, '        '));
+                lineColExpr = lVar;
+              }
+            }
             body.push(`        _kpts_${v}_${idx} = []`);
             body.push(`        for _kp in keypoints:`);
             body.push(`            if isinstance(_kp, dict) and "x" in _kp and "y" in _kp:`);
@@ -2378,21 +2538,27 @@ export function compileFlowGraphToMicroPython(
                 body.push(`        _edges_${v}_${idx} = _POSE_EDGES_MAP.get(${pyStr(layer.skeletonPreset)}, _POSE_EDGES)`);
                 body.push(`        for (_ka, _kb) in _edges_${v}_${idx}:`);
                 body.push(`            if _ka < len(_kpts_${v}_${idx}) and _kb < len(_kpts_${v}_${idx}) and _kpts_${v}_${idx}[_ka][2] >= ${minScore} and _kpts_${v}_${idx}[_kb][2] >= ${minScore}:`);
-                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ka][0], _kpts_${v}_${idx}[_ka][1], _kpts_${v}_${idx}[_kb][0], _kpts_${v}_${idx}[_kb][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ka][0], _kpts_${v}_${idx}[_ka][1], _kpts_${v}_${idx}[_kb][0], _kpts_${v}_${idx}[_kb][1], color=${lineColExpr}, thickness=1)`);
               } else {
                 body.push(`        for _ki in range(len(_kpts_${v}_${idx}) - 1):`);
                 body.push(`            if _kpts_${v}_${idx}[_ki][2] >= ${minScore} and _kpts_${v}_${idx}[_ki + 1][2] >= ${minScore}:`);
-                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ki][0], _kpts_${v}_${idx}[_ki][1], _kpts_${v}_${idx}[_ki + 1][0], _kpts_${v}_${idx}[_ki + 1][1], color=(${lr}, ${lg}, ${lb}), thickness=1)`);
+                body.push(`                ${imgOut}.draw_line(_kpts_${v}_${idx}[_ki][0], _kpts_${v}_${idx}[_ki][1], _kpts_${v}_${idx}[_ki + 1][0], _kpts_${v}_${idx}[_ki + 1][1], color=${lineColExpr}, thickness=1)`);
               }
             }
             body.push(`        for _px, _py, _psc in _kpts_${v}_${idx}:`);
             body.push(`            if _psc >= ${minScore}:`);
-            body.push(`                ${imgOut}.draw_circle(_px, _py, ${rad}, color=(${kr}, ${kg}, ${kb}), fill=True)`);
+            body.push(`                ${imgOut}.draw_circle(_px, _py, ${rad}, color=${kptColExpr}, fill=True)`);
           } else if (layer.type === 'mask') {
             if (maskIn !== 'None') {
-              const [mr, mg, mb] = resolveDrawingRgbTuple(layer.color, [34, 211, 238]);
+              const baseMask: [number, number, number] = resolveDrawingRgbTuple(layer.color, [34, 211, 238]);
               const mThresh = Math.max(1, Math.min(255, Math.round(layer.threshold)));
               const mLabLo = Math.max(0, Math.min(100, Math.round((mThresh * 100) / 255)));
+              let maskColExpr = `(${baseMask[0]}, ${baseMask[1]}, ${baseMask[2]})`;
+              if (layerHasRules) {
+                const mVar = `_mc_${v}_${idx}`;
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'mask', 'primary', baseMask, mVar, baseRuleVars, '        '));
+                maskColExpr = mVar;
+              }
               body.push(`        if ${maskIn} is not None:`);
               body.push(`            _msx_${v}_${idx} = ${imgOut}.width() / max(1, ${maskIn}.width())`);
               body.push(`            _msy_${v}_${idx} = ${imgOut}.height() / max(1, ${maskIn}.height())`);
@@ -2402,37 +2568,57 @@ export function compileFlowGraphToMicroPython(
               body.push(`                _dx, _dy = int(_mx * _msx_${v}_${idx}), int(_my * _msy_${v}_${idx})`);
               body.push(`                _dw, _dh = max(1, int(_mw * _msx_${v}_${idx})), max(1, int(_mh * _msy_${v}_${idx}))`);
               if (layer.opacity >= 0.5) {
-                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(${mr}, ${mg}, ${mb}), fill=True)`);
+                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=${maskColExpr}, fill=True)`);
               } else if (layer.drawOutline) {
-                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(${mr}, ${mg}, ${mb}), thickness=1)`);
+                body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=${maskColExpr}, thickness=1)`);
               }
               if (layer.drawOutline && layer.opacity >= 0.5) {
                 body.push(`                ${imgOut}.draw_rectangle(_dx, _dy, _dw, _dh, color=(255, 255, 255), thickness=1)`);
               }
             }
           } else if (layer.type === 'text') {
-            const [tr, tg, tb] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
-            const [br, bg, bb] = resolveDrawingRgbTuple(layer.bgColor, [0, 0, 0]);
+            const baseTxt: [number, number, number] = resolveDrawingRgbTuple(layer.color, [255, 255, 255]);
+            const baseBg: [number, number, number] = resolveDrawingRgbTuple(layer.bgColor, [0, 0, 0]);
             const fScale = Math.max(1, Math.min(5, Math.round(layer.fontSize)));
             const pad = Math.max(0, Math.min(12, Math.round(layer.padding)));
             const charW = 8 * fScale;
             const lineH = 10 * fScale + pad * 2;
             const sArg = fScale > 1 ? `, scale=${fScale}` : '';
-            const compiledExpr = compileTemplateToMicroPython(layer.text);
-            body.push(`        try:`);
-            body.push(`            _txt_${v}_${idx} = str(${compiledExpr})[:48]`);
-            body.push(`        except Exception:`);
-            body.push(`            _txt_${v}_${idx} = ""`);
+            const compiledExpr = compileTemplateToMicroPython(
+              layer.text,
+              hasAnyColorRules || hasExtendedTemplateVars ? baseRuleVars : undefined
+            );
+            let txtColExpr = `(${baseTxt[0]}, ${baseTxt[1]}, ${baseTxt[2]})`;
+            let bgColExpr = `(${baseBg[0]}, ${baseBg[1]}, ${baseBg[2]})`;
+            if (layerHasRules) {
+              const tVar = `_tc_${v}_${idx}`;
+              const bVar = `_tbg_${v}_${idx}`;
+              body.push(...compileColorRulesToMicroPython(layer.colorRules, 'text', 'text', baseTxt, tVar, baseRuleVars, '        '));
+              txtColExpr = tVar;
+              if (!layer.bgTransparent) {
+                body.push(...compileColorRulesToMicroPython(layer.colorRules, 'text', 'bg', baseBg, bVar, baseRuleVars, '        '));
+                bgColExpr = bVar;
+              }
+            }
+            const hasTextLabelOverride = Boolean(layer.colorRules?.some((r) => r.target === 'label'));
+            if (hasTextLabelOverride) {
+              body.push(...compileLabelOverrideRulesToMicroPython(layer.colorRules, 'text', `_txt_${v}_${idx}`, baseRuleVars, compiledExpr, '        ', 48));
+            } else {
+              body.push(`        try:`);
+              body.push(`            _txt_${v}_${idx} = str(${compiledExpr})[:48]`);
+              body.push(`        except Exception:`);
+              body.push(`            _txt_${v}_${idx} = ""`);
+            }
             body.push(`        if _txt_${v}_${idx}:`);
             body.push(`            _tx_${v}_${idx} = max(0, min(max(0, ${imgOut}.width() - ${charW}), int(${Math.round(layer.x)} * _sx_${v})))`);
             body.push(`            _ty_${v}_${idx} = max(0, min(max(0, ${imgOut}.height() - ${10 * fScale}), int(${Math.round(layer.y)} * _sy_${v})))`);
             if (!layer.bgTransparent) {
               body.push(`            _tw_${v}_${idx} = min(${imgOut}.width() - max(0, _tx_${v}_${idx} - ${pad}), len(_txt_${v}_${idx}) * ${charW} + ${pad * 2})`);
-              body.push(`            ${imgOut}.draw_rectangle(max(0, _tx_${v}_${idx} - ${pad}), max(0, _ty_${v}_${idx} - ${Math.max(1, Math.floor(pad / 2))}), max(1, _tw_${v}_${idx}), ${lineH}, color=(${br}, ${bg}, ${bb}), fill=True)`);
+              body.push(`            ${imgOut}.draw_rectangle(max(0, _tx_${v}_${idx} - ${pad}), max(0, _ty_${v}_${idx} - ${Math.max(1, Math.floor(pad / 2))}), max(1, _tw_${v}_${idx}), ${lineH}, color=${bgColExpr}, fill=True)`);
             }
-            body.push(`            ${imgOut}.draw_string(_tx_${v}_${idx}, _ty_${v}_${idx}, _txt_${v}_${idx}, color=(${tr}, ${tg}, ${tb})${sArg})`);
+            body.push(`            ${imgOut}.draw_string(_tx_${v}_${idx}, _ty_${v}_${idx}, _txt_${v}_${idx}, color=${txtColExpr}${sArg})`);
             if (layer.fontWeight === 'bold') {
-              body.push(`            ${imgOut}.draw_string(min(${imgOut}.width() - 1, _tx_${v}_${idx} + 1), _ty_${v}_${idx}, _txt_${v}_${idx}, color=(${tr}, ${tg}, ${tb})${sArg})`);
+              body.push(`            ${imgOut}.draw_string(min(${imgOut}.width() - 1, _tx_${v}_${idx} + 1), _ty_${v}_${idx}, _txt_${v}_${idx}, color=${txtColExpr}${sArg})`);
             }
           }
         });

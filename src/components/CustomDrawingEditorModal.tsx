@@ -13,22 +13,37 @@ import {
   MousePointer2,
   Paintbrush,
   Pencil,
+  Plus,
+  Scan,
+  Sparkles,
   Square,
   Trash2,
   Type,
   X,
-  Scan,
 } from 'lucide-react';
 import {
+  COLOR_RULE_FIELDS,
+  COLOR_RULE_NUM_OPERATORS,
+  COLOR_RULE_TEXT_OPERATORS,
+  ColorRule,
+  ColorRuleEvalContext,
+  ColorRuleField,
+  ColorRuleOperator,
+  ColorRuleTarget,
+  createColorRuleId,
   createDrawingLayerId,
   DrawingFontStyle,
   DrawingFontWeight,
   DrawingLayer,
   DrawingLayerType,
   DrawingSkeletonPreset,
+  evaluateColorRulePreview,
   evaluateTemplatePreview,
+  isColorRuleTextField,
   parseCustomDrawingLayers,
   renderCustomDrawingLayers,
+  resolveDrawingHex,
+  ruleMatchesTarget,
   serializeCustomDrawingLayers,
 } from '../drawing/customDrawingTypes';
 
@@ -156,7 +171,390 @@ function ColorPickerRow({
     </div>
   );
 }
+const OVERRIDE_LABEL_CHIPS = [
+  { label: 'label', insert: '{{label}}' },
+  { label: 'LABEL', insert: '{{label.upper()}}' },
+  { label: 'pct%', insert: '{{pct:.0f}}%' },
+  { label: 'w×h', insert: '{{w}}x{{h}}' },
+  { label: 'area', insert: '{{area}}' },
+];
 
+function ColorRulesEditor({
+  layer,
+  evalCtx,
+  onChange,
+}: {
+  layer: DrawingLayer;
+  evalCtx: ColorRuleEvalContext;
+  onChange: (nextRules: ColorRule[]) => void;
+}) {
+  const rules = layer.colorRules ?? [];
+  const baseHex = resolveDrawingHex(
+    layer.color,
+    layer.type === 'detections' ? '#00FF88' : '#FFFFFF'
+  );
+  const RULE_SWATCHES = ['#38BDF8', '#FF3B30', '#00FF88', '#FACC15', '#FF9500', '#FFFFFF'];
+
+  const winningIds = new Set<string>();
+  const targetChecks: Array<'box' | 'text' | 'bg' | 'label' | 'primary'> =
+    layer.type === 'detections'
+      ? ['box', 'text', 'label']
+      : layer.type === 'text'
+      ? ['text', 'bg', 'label']
+      : ['primary'];
+  for (const tgt of targetChecks) {
+    for (const r of rules) {
+      if (!ruleMatchesTarget(r, layer.type, tgt)) continue;
+      if (evaluateColorRulePreview(r, evalCtx)) {
+        winningIds.add(r.id);
+        break;
+      }
+    }
+  }
+
+  const evalSampleCtx = {
+    label: evalCtx.label,
+    value: evalCtx.value,
+    score: evalCtx.score,
+    fps: evalCtx.fps,
+    count: evalCtx.count,
+    boxes: [
+      {
+        x: evalCtx.x,
+        y: evalCtx.y,
+        w: evalCtx.w,
+        h: evalCtx.h,
+        label: evalCtx.label,
+        score: evalCtx.score,
+      },
+    ],
+  };
+
+  const addRule = () => {
+    const defaultTarget: ColorRuleTarget | undefined =
+      layer.type === 'detections' ? 'both' : layer.type === 'text' ? 'text' : undefined;
+    const next: ColorRule =
+      rules.length === 0
+        ? {
+            id: createColorRuleId(),
+            field: 'label',
+            operator: '==',
+            value: 'blue',
+            color: '#38BDF8',
+            ...(defaultTarget ? { target: defaultTarget } : {}),
+          }
+        : {
+            id: createColorRuleId(),
+            field: 'pct',
+            operator: '>=',
+            value: '80',
+            color: '#00FF88',
+            ...(defaultTarget ? { target: defaultTarget } : {}),
+          };
+    onChange([...rules, next]);
+  };
+
+  const patchRule = (id: string, patch: Partial<ColorRule>) => {
+    onChange(rules.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const moveRule = (idx: number, delta: number) => {
+    const target = idx + delta;
+    if (target < 0 || target >= rules.length) return;
+    const copy = [...rules];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    onChange(copy);
+  };
+
+  return (
+    <div className="pt-2.5 mt-2 border-t border-[#E7E2D6] space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Sparkles className="w-3.5 h-3.5 text-[#C99616] shrink-0" />
+          <span className="text-[11px] font-bold text-[#1F2328] truncate">
+            Dynamic Rules
+          </span>
+          {rules.length > 0 && (
+            <span className="px-1.5 py-0.5 text-[9.5px] font-mono rounded bg-[#FEF3C7] text-[#9A6B0A] border border-[#E5CD7B]">
+              {rules.length}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={addRule}
+          className="px-2 py-1 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1 border border-[#E5CD7B] bg-[#FEF6D0] text-[#614A0E] hover:brightness-95 shrink-0"
+        >
+          <Plus className="w-3 h-3" /> Add Rule
+        </button>
+      </div>
+
+      {rules.length === 0 ? (
+        <div className="text-[10.5px] text-[#6B7280] bg-[#FBF9F1] border border-dashed border-[#DCD6C8] rounded-lg px-2.5 py-2 leading-snug">
+          Change color or override label by <span className="font-mono">label</span>,{' '}
+          <span className="font-mono">pct (%)</span>, or box size (<span className="font-mono">w / h / area</span>).
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] text-[#6B7280]">
+            <span>Top rule wins · else fallback</span>
+            <span className="inline-flex items-center gap-1 font-mono">
+              <span
+                className="w-2.5 h-2.5 rounded-sm border border-[#CBD5E1] inline-block"
+                style={{ backgroundColor: baseHex }}
+              />
+              {baseHex}
+            </span>
+          </div>
+          {rules.map((rule, idx) => {
+            const isText = isColorRuleTextField(rule.field);
+            const ops = isText ? COLOR_RULE_TEXT_OPERATORS : COLOR_RULE_NUM_OPERATORS;
+            const fieldMeta = COLOR_RULE_FIELDS.find((f) => f.id === rule.field) ?? COLOR_RULE_FIELDS[0];
+            const isWinner = winningIds.has(rule.id);
+            const isLabelOverride =
+              (layer.type === 'detections' || layer.type === 'text') && rule.target === 'label';
+            const invalidNum =
+              !isText && (rule.value.trim() === '' || !Number.isFinite(Number(rule.value.replace(',', '.'))));
+            const overridePreview = isLabelOverride
+              ? evaluateTemplatePreview(rule.labelOverride ?? '', evalSampleCtx)
+              : '';
+
+            return (
+              <div
+                key={rule.id}
+                className={`p-2 rounded-lg border space-y-1.5 transition-colors ${
+                  isWinner
+                    ? 'bg-[#FEFCE8] border-[#D9B636]'
+                    : 'bg-white border-[#E7E2D6]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9.5px] font-mono font-semibold text-[#6B7280]">
+                      {idx === 0 ? 'IF' : 'ELSE IF'}
+                    </span>
+                    {isWinner && (
+                      <span className="text-[9px] font-mono font-semibold px-1 py-0.5 rounded bg-[#DAF2E5] text-[#14492E] border border-[#99D4B5]">
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      title="Move rule up"
+                      disabled={idx === 0}
+                      onClick={() => moveRule(idx, -1)}
+                      className="p-0.5 rounded hover:bg-black/5 disabled:opacity-30"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Move rule down"
+                      disabled={idx === rules.length - 1}
+                      onClick={() => moveRule(idx, 1)}
+                      className="p-0.5 rounded hover:bg-black/5 disabled:opacity-30"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete rule"
+                      onClick={() => onChange(rules.filter((r) => r.id !== rule.id))}
+                      className="p-0.5 rounded hover:bg-red-100 text-red-600"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Condition row */}
+                <div className="grid grid-cols-[1fr_64px] gap-1">
+                  <select
+                    value={rule.field}
+                    onChange={(e) => {
+                      const nextField = e.target.value as ColorRuleField;
+                      const nextIsText = isColorRuleTextField(nextField);
+                      const validOps = nextIsText ? COLOR_RULE_TEXT_OPERATORS : COLOR_RULE_NUM_OPERATORS;
+                      const nextOp = validOps.some((o) => o.id === rule.operator)
+                        ? rule.operator
+                        : nextIsText
+                        ? '=='
+                        : '>=';
+                      patchRule(rule.id, {
+                        field: nextField,
+                        operator: nextOp,
+                        value: nextIsText !== isText ? '' : rule.value,
+                      });
+                    }}
+                    className="px-1.5 py-1 text-[10.5px] font-mono rounded border border-[#DCD6C8] bg-[#FBF9F1] min-w-0"
+                  >
+                    {COLOR_RULE_FIELDS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={rule.operator}
+                    onChange={(e) => patchRule(rule.id, { operator: e.target.value as ColorRuleOperator })}
+                    title={ops.map((o) => `${o.label} ${o.hint}`).join(' · ')}
+                    className="px-1 py-1 text-[11px] font-mono font-semibold text-center rounded border border-[#DCD6C8] bg-[#FBF9F1]"
+                  >
+                    {ops.map((o) => (
+                      <option key={o.id} value={o.id} title={`${o.label} (${o.hint})`}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Value + Optional Target */}
+                <div
+                  className={`grid gap-1 ${
+                    layer.type === 'detections' || layer.type === 'text'
+                      ? 'grid-cols-[1fr_106px]'
+                      : 'grid-cols-1'
+                  }`}
+                >
+                  <input
+                    type="text"
+                    inputMode={isText ? 'text' : 'decimal'}
+                    value={rule.value}
+                    onChange={(e) => patchRule(rule.id, { value: e.target.value })}
+                    placeholder={fieldMeta.placeholder}
+                    className={`px-2 py-1 text-[10.5px] font-mono rounded border bg-white min-w-0 ${
+                      invalidNum ? 'border-red-400 bg-red-50' : 'border-[#DCD6C8]'
+                    }`}
+                  />
+                  {layer.type === 'detections' && (
+                    <select
+                      value={rule.target ?? 'both'}
+                      onChange={(e) => {
+                        const nextTarget = e.target.value as ColorRuleTarget;
+                        patchRule(rule.id, {
+                          target: nextTarget,
+                          ...(nextTarget === 'label' && rule.labelOverride === undefined
+                            ? { labelOverride: '{{label.upper()}} {{pct:.0f}}%' }
+                            : {}),
+                        });
+                      }}
+                      className="px-1 py-1 text-[10px] rounded border border-[#DCD6C8] bg-[#FBF9F1]"
+                      title="Rule action target"
+                    >
+                      <option value="both">Box &amp; Text</option>
+                      <option value="box">Box Only</option>
+                      <option value="text">Label/% Color</option>
+                      <option value="label">Override Label</option>
+                    </select>
+                  )}
+                  {layer.type === 'text' && (
+                    <select
+                      value={rule.target ?? 'text'}
+                      onChange={(e) => {
+                        const nextTarget = e.target.value as ColorRuleTarget;
+                        patchRule(rule.id, {
+                          target: nextTarget,
+                          ...(nextTarget === 'label' && rule.labelOverride === undefined
+                            ? { labelOverride: '{{label.upper()}} {{pct:.0f}}%' }
+                            : {}),
+                        });
+                      }}
+                      className="px-1 py-1 text-[10px] rounded border border-[#DCD6C8] bg-[#FBF9F1]"
+                      title="Rule action target"
+                    >
+                      <option value="text">Text Color</option>
+                      <option value="bg">Badge BG</option>
+                      <option value="label">Override Label</option>
+                    </select>
+                  )}
+                </div>
+
+                {/* THEN action row: Expression input (Override Label) OR Color picker */}
+                {isLabelOverride ? (
+                  <div className="space-y-1 pt-0.5">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9.5px] font-mono text-[#6B7280] shrink-0">THEN</span>
+                      <input
+                        type="text"
+                        value={rule.labelOverride ?? ''}
+                        onChange={(e) => patchRule(rule.id, { labelOverride: e.target.value })}
+                        placeholder="{{label.upper()}} {{pct:.0f}}%"
+                        className="flex-1 min-w-0 px-2 py-1 text-[10.5px] font-mono rounded border border-[#DCD6C8] bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1 flex-wrap">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {OVERRIDE_LABEL_CHIPS.map((chip) => (
+                          <button
+                            key={chip.label}
+                            type="button"
+                            onClick={() =>
+                              patchRule(rule.id, {
+                                labelOverride: `${rule.labelOverride ?? ''}${chip.insert}`,
+                              })
+                            }
+                            className="px-1 py-0.5 text-[9px] font-mono rounded border border-[#DCD6C8] bg-[#FBF9F1] hover:bg-[#FEF6D0] text-[#374151]"
+                          >
+                            +{chip.label}
+                          </button>
+                        ))}
+                      </div>
+                      {overridePreview && (
+                        <span
+                          className="text-[9.5px] font-mono text-[#14492E] bg-[#DAF2E5] px-1.5 py-0.5 rounded truncate max-w-[110px]"
+                          title={overridePreview}
+                        >
+                          {overridePreview}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9.5px] font-mono text-[#6B7280]">THEN</span>
+                      <input
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(rule.color) ? rule.color : '#38bdf8'}
+                        onChange={(e) => patchRule(rule.id, { color: e.target.value })}
+                        className="w-5 h-4 rounded border border-[#DCD6C8] cursor-pointer bg-white p-0"
+                      />
+                      <input
+                        type="text"
+                        value={rule.color}
+                        onChange={(e) => patchRule(rule.id, { color: e.target.value })}
+                        className="w-[62px] px-1 py-0.5 text-[10px] font-mono rounded border border-[#DCD6C8] bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      {RULE_SWATCHES.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          title={hex}
+                          onClick={() => patchRule(rule.id, { color: hex })}
+                          style={{ backgroundColor: hex }}
+                          className={`w-3.5 h-3.5 rounded-sm border transition-transform hover:scale-110 ${
+                            rule.color.toLowerCase() === hex.toLowerCase()
+                              ? 'border-[#C99616] ring-1 ring-[#F3CC38]'
+                              : 'border-[#CBD5E1]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> = ({
   isOpen,
   nodeTitle,
@@ -179,6 +577,8 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
   const [showGrid, setShowGrid] = useState(true);
   const [sampleLabel, setSampleLabel] = useState('Red');
   const [sampleValue, setSampleValue] = useState(0.934);
+  const [sampleBoxW, setSampleBoxW] = useState(64);
+  const [sampleBoxH, setSampleBoxH] = useState(42);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragStateRef = useRef<{
@@ -560,12 +960,55 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
       ctx.restore();
     }
 
+    const safeBW = Math.max(4, Math.min(canvasW, Math.round(sampleBoxW) || 64));
+    const safeBH = Math.max(4, Math.min(canvasH, Math.round(sampleBoxH) || 42));
+    const sampleBoxX = Math.max(0, Math.round((canvasW - safeBW) / 2));
+    const sampleBoxY = Math.max(0, Math.round((canvasH - safeBH) / 2));
     renderCustomDrawingLayers(ctx, canvasW, canvasH, displayW, displayH, layers, {
       selectedLayerId: selectedId,
       drawSampleWhenEmpty: true,
-      sampleCtx: { label: sampleLabel, value: sampleValue, score: sampleValue, fps: 24.5, count: 1 },
+      sampleCtx: {
+        label: sampleLabel,
+        value: sampleValue,
+        score: sampleValue,
+        fps: 24.5,
+        count: 1,
+        boxes: [
+          {
+            x: sampleBoxX,
+            y: sampleBoxY,
+            w: safeBW,
+            h: safeBH,
+            label: sampleLabel,
+            score: sampleValue,
+          },
+        ],
+      },
     });
-  }, [isOpen, displayW, displayH, displayScale, canvasW, canvasH, bgColor, bgTransparent, showGrid, layers, selectedId, liveFrameCanvas, sampleLabel, sampleValue]);
+  }, [isOpen, displayW, displayH, displayScale, canvasW, canvasH, bgColor, bgTransparent, showGrid, layers, selectedId, liveFrameCanvas, sampleLabel, sampleValue, sampleBoxW, sampleBoxH]);
+
+  const previewEvalCtx = useMemo<ColorRuleEvalContext>(() => {
+    const safeBW = Math.max(4, Math.min(canvasW, Math.round(sampleBoxW) || 64));
+    const safeBH = Math.max(4, Math.min(canvasH, Math.round(sampleBoxH) || 42));
+    const bx = Math.max(0, Math.round((canvasW - safeBW) / 2));
+    const by = Math.max(0, Math.round((canvasH - safeBH) / 2));
+    const sNum = Number(sampleValue) || 0;
+    return {
+      label: sampleLabel,
+      score: sNum > 1 ? sNum / 100 : sNum,
+      pct: sNum > 1 ? sNum : sNum * 100,
+      value: sNum,
+      w: safeBW,
+      h: safeBH,
+      area: safeBW * safeBH,
+      x: bx,
+      y: by,
+      cx: bx + safeBW / 2,
+      cy: by + safeBH / 2,
+      count: 1,
+      fps: 24.5,
+    };
+  }, [canvasW, canvasH, sampleBoxW, sampleBoxH, sampleLabel, sampleValue]);
 
   if (!isOpen) return null;
 
@@ -745,25 +1188,47 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
               </div>
               <div className="space-y-1.5">
                 <span className="text-[11px] font-semibold text-[#1F2328]">Preview Test Variables</span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-[1fr_72px_48px_48px] gap-1.5">
                   <input
                     type="text"
                     value={sampleLabel}
                     onChange={(e) => setSampleLabel(e.target.value)}
                     placeholder="label"
-                    className="px-2 py-1 text-[11px] font-mono rounded border border-[#DCD6C8]"
+                    title="Test label"
+                    className="px-2 py-1 text-[11px] font-mono rounded border border-[#DCD6C8] min-w-0"
                   />
                   <input
                     type="number"
                     step="0.01"
                     value={sampleValue}
                     onChange={(e) => setSampleValue(Number(e.target.value) || 0)}
-                    placeholder="value"
-                    className="px-2 py-1 text-[11px] font-mono rounded border border-[#DCD6C8]"
+                    placeholder="score"
+                    title="Test score (0–1) or value"
+                    className="px-1.5 py-1 text-[11px] font-mono rounded border border-[#DCD6C8]"
+                  />
+                  <input
+                    type="number"
+                    min={4}
+                    max={canvasW}
+                    value={sampleBoxW}
+                    onChange={(e) => setSampleBoxW(Math.max(4, Math.min(canvasW, Math.round(Number(e.target.value) || 4))))}
+                    placeholder="W"
+                    title="Test box width (px)"
+                    className="px-1.5 py-1 text-[11px] font-mono rounded border border-[#DCD6C8]"
+                  />
+                  <input
+                    type="number"
+                    min={4}
+                    max={canvasH}
+                    value={sampleBoxH}
+                    onChange={(e) => setSampleBoxH(Math.max(4, Math.min(canvasH, Math.round(Number(e.target.value) || 4))))}
+                    placeholder="H"
+                    title="Test box height (px)"
+                    className="px-1.5 py-1 text-[11px] font-mono rounded border border-[#DCD6C8]"
                   />
                 </div>
                 <div className="text-[10px] text-[#6B7280] font-mono">
-                  {canvasW}×{canvasH} px · {layers.length} layers
+                  {canvasW}×{canvasH} px · {layers.length} layers · {Math.round(previewEvalCtx.pct)}% · {previewEvalCtx.area} px²
                 </div>
               </div>
             </div>
@@ -799,6 +1264,14 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
                           {layer.type}
                         </span>
                         <span className="truncate">{layer.name}</span>
+                        {layer.colorRules && layer.colorRules.length > 0 && (
+                          <span
+                            title={`${layer.colorRules.length} dynamic color rule(s)`}
+                            className="px-1 py-0.5 rounded bg-[#FEF3C7] text-[#9A6B0A] border border-[#E5CD7B] text-[8.5px] font-mono shrink-0"
+                          >
+                            {layer.colorRules.length}R
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                         <button type="button" title="Move up" onClick={() => moveLayer(layer.id, 1)} className="p-0.5 hover:bg-black/5 rounded">
@@ -1467,6 +1940,17 @@ export const CustomDrawingEditorModal: React.FC<CustomDrawingEditorModalProps> =
                       </label>
                     </div>
                   )}
+
+                  <ColorRulesEditor
+                    layer={selectedLayer}
+                    evalCtx={previewEvalCtx}
+                    onChange={(colorRules) =>
+                      updateLayer(selectedLayer.id, (l) => ({
+                        ...l,
+                        colorRules: colorRules.length > 0 ? colorRules : undefined,
+                      }))
+                    }
+                  />
                 </>
               )}
             </div>
