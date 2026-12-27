@@ -21,27 +21,38 @@
 
 <br />
 
-<img src="./docs/screenshot-main.png" alt="Embedded Vision Studio — Visual Flow IDE, STM32H743 Digital Twin & 0.96-inch ST7735 Onboard LCD" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155351_1cf861e6.png" alt="Embedded Vision Studio — Live Node Flow IDE, Red FOMO Detection (68%), Dynamic Custom Drawing & STM32H743 ST7735 Twin" width="100%" />
+<sub><b>Node Flow IDE (Live Hardware)</b> — FOMO Object Detection + Custom Drawing dynamic red rule (<code>Red 68%</code>) mirrored on the 0.96″ ST7735 twin &amp; USB Debug Stream</sub>
 
-<br />
+<br /><br />
 
-<img src="./docs/screenshot-code-editor.png" alt="Embedded Vision Studio — MicroPython Syntax Highlighting, 1:1 Block Line Mapping & Typed Block Properties" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155437_b04c495c.png" alt="Embedded Vision Studio — Live Blue FOMO Detection (70%) with Dynamic Color Rule Switching" width="100%" />
+<sub><b>Dynamic Color Rules (Live Hardware)</b> — Automatic blue corner brackets &amp; label rule (<code>Blue 70%</code>) synced 1:1 with OpenMV v4.4.1 on STM32H743</sub>
 
-<br />
+<br /><br />
 
-<img src="./docs/screenshot-projects.png" alt="Embedded Vision Studio — Server-Side SQLite Studio Projects Manager" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155918_f528ec77.png" alt="Embedded Vision Studio — Split View: Visual Flow Graph, 1:1 Synced MicroPython main.py & Live USB Stream" width="100%" />
+<sub><b>Split View</b> — Visual Flow Graph side-by-side with 1:1 compiled <code>main.py</code> MicroPython &amp; live detection stream</sub>
 
-<br />
+<br /><br />
 
-<img src="./docs/screenshot-train-ml.png" alt="Embedded Vision Studio — TensorFlow Lite Training & STM32H7 CMSIS-NN Optimization Studio" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155925_198d4a70.png" alt="Embedded Vision Studio — Full Code Editor View: Syntax-Highlighted main.py & One-Click Deploy" width="100%" />
+<sub><b>Code View</b> — Full syntax-highlighted <code>main.py</code> (OV7670 ISP init, <code>tf.load</code>, Custom Drawing &amp; ST7735 LCD) with one-click flash deploy</sub>
 
-<br />
+<br /><br />
 
-<img src="./docs/screenshot-ai-assistant.png" alt="Embedded Vision Studio — AI Pipeline & Hardware Assistant" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155458_c14b1b63.png" alt="Embedded Vision Studio — Train ML Step 1: Interactive FOMO Bounding-Box Annotator" width="100%" />
+<sub><b>Train ML · Data &amp; Labels</b> — Real OpenMV frame capture &amp; interactive FOMO bounding-box annotator (55 labeled frames)</sub>
 
-<br />
+<br /><br />
 
-<img src="./docs/screenshot-presets.png" alt="Embedded Vision Studio — 21 OpenMV v4.4.1 Preset Projects (56/56 Blocks Covered)" width="100%" />
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155641_a9855af3.png" alt="Embedded Vision Studio — Train ML Step 2: Real TF.js Impulse Design & Validation Curves" width="100%" />
+<sub><b>Train ML · Impulse &amp; Train</b> — Real in-browser TF.js training curves, feasibility estimate &amp; FOMO validation (F1 <code>81.5%</code>)</sub>
+
+<br /><br />
+
+<img src="./public/assets/aistudio/Screenshot_2026-12-27_155649_b12be844.png" alt="Embedded Vision Studio — Train ML Step 3: STM32H743 CMSIS-NN INT8 Optimization & TFL3 FlatBuffer Audit" width="100%" />
+<sub><b>Train ML · STM32H7 Optimize</b> — Verified <code>TFL3 v3</code> FlatBuffer, INT8 CMSIS-NN quantization (<code>9.8 KB</code> Flash, <code>2.5 ms</code> @ 480 MHz) &amp; layer audit</sub>
 
 </div>
 
@@ -98,13 +109,10 @@
 .
 ├── data/
 │   └── studio.db                       # Server-side SQLite project database (auto-created at runtime)
-├── docs/
-│   ├── screenshot-main.png             # Full-screen Visual Flow IDE & STM32H743 ST7735 Digital Twin capture
-│   ├── screenshot-code-editor.png      # MicroPython Syntax Highlighting & Block Properties dropdowns capture
-│   ├── screenshot-projects.png         # Server-Side SQLite Studio Projects Manager modal capture
-│   ├── screenshot-train-ml.png         # Full-screen TFLite Training & STM32H7 Optimizer capture
-│   ├── screenshot-ai-assistant.png     # Full-screen Visual Flow IDE + AI Pipeline Assistant capture
-│   └── screenshot-presets.png          # Full-screen 21 OpenMV Preset Projects Gallery capture
+├── public/
+│   ├── app-icon.svg                    # Embedded Vision Studio application icon
+│   └── assets/aistudio/                # README screenshots (live STM32H743 Node/Split/Code & Train ML captures)
+├── docs/                               # Legacy documentation captures
 ├── index.html                          # App entry HTML & font/meta configuration
 ├── metadata.json                       # App manifest & hardware permissions
 ├── package.json                        # Dependencies & full-stack dev/build/lint scripts
