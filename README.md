@@ -21,43 +21,49 @@
 
 <br />
 
-<img src="./docs/hardware-inference-stm32h743.png" alt="Live On-Device Inference on WeAct Studio Mini STM32H743VIT6 running OpenMV v4.4.1 with ST7735 0.96-inch TFT LCD" width="72%" />
-<sub><b>On-Device Hardware Proof</b> — Live FOMO inference running directly on the <b>WeAct Studio Mini STM32H743VIT6</b> (OpenMV v4.4.1 + MicroSD) with red corner-bracket overlay rendered on the onboard 0.96″ ST7735 LCD</sub>
-
-<br /><br />
-
 <img src="./docs/screenshot-live-red.png" alt="Embedded Vision Studio — Live Node Flow IDE, Red FOMO Detection (68%), Dynamic Custom Drawing & STM32H743 ST7735 Twin" width="100%" />
 <sub><b>Node Flow IDE (Live Hardware)</b> — FOMO Object Detection + Custom Drawing dynamic red rule (<code>Red 68%</code>) mirrored on the 0.96″ ST7735 twin &amp; USB Debug Stream</sub>
 
 <br /><br />
 
-<img src="./docs/screenshot-live-blue.png" alt="Embedded Vision Studio — Live Blue FOMO Detection (70%) with Dynamic Color Rule Switching" width="100%" />
-<sub><b>Dynamic Color Rules (Live Hardware)</b> — Automatic blue corner brackets &amp; label rule (<code>Blue 70%</code>) synced 1:1 with OpenMV v4.4.1 on STM32H743</sub>
-
-<br /><br />
-
-<img src="./docs/screenshot-split-view.png" alt="Embedded Vision Studio — Split View: Visual Flow Graph, 1:1 Synced MicroPython main.py & Live USB Stream" width="100%" />
-<sub><b>Split View</b> — Visual Flow Graph side-by-side with 1:1 compiled <code>main.py</code> MicroPython &amp; live detection stream</sub>
-
-<br /><br />
-
-<img src="./docs/screenshot-code-view.png" alt="Embedded Vision Studio — Full Code Editor View: Syntax-Highlighted main.py & One-Click Deploy" width="100%" />
-<sub><b>Code View</b> — Full syntax-highlighted <code>main.py</code> (OV7670 ISP init, <code>tf.load</code>, Custom Drawing &amp; ST7735 LCD) with one-click flash deploy</sub>
-
-<br /><br />
-
-<img src="./docs/screenshot-train-labels.png" alt="Embedded Vision Studio — Train ML Step 1: Interactive FOMO Bounding-Box Annotator" width="100%" />
-<sub><b>Train ML · Data &amp; Labels</b> — Real OpenMV frame capture &amp; interactive FOMO bounding-box annotator (55 labeled frames)</sub>
-
-<br /><br />
-
-<img src="./docs/screenshot-train-impulse.png" alt="Embedded Vision Studio — Train ML Step 2: Real TF.js Impulse Design & Validation Curves" width="100%" />
-<sub><b>Train ML · Impulse &amp; Train</b> — Real in-browser TF.js training curves, feasibility estimate &amp; FOMO validation (F1 <code>81.5%</code>)</sub>
-
-<br /><br />
-
-<img src="./docs/screenshot-train-optimize.png" alt="Embedded Vision Studio — Train ML Step 3: STM32H743 CMSIS-NN INT8 Optimization & TFL3 FlatBuffer Audit" width="100%" />
-<sub><b>Train ML · STM32H7 Optimize</b> — Verified <code>TFL3 v3</code> FlatBuffer, INT8 CMSIS-NN quantization (<code>9.8 KB</code> Flash, <code>2.5 ms</code> @ 480 MHz) &amp; layer audit</sub>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-live-blue.png" alt="Embedded Vision Studio — Live Blue FOMO Detection (70%) with Dynamic Color Rule Switching" width="100%" /><br />
+      <sub><b>Dynamic Color Rules (Live Hardware)</b> — Automatic blue corner brackets &amp; label rule (<code>Blue 70%</code>) synced 1:1 with OpenMV v4.4.1 on STM32H743</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-split-view.png" alt="Embedded Vision Studio — Split View: Visual Flow Graph, 1:1 Synced MicroPython main.py & Live USB Stream" width="100%" /><br />
+      <sub><b>Split View</b> — Visual Flow Graph side-by-side with 1:1 compiled <code>main.py</code> MicroPython &amp; live detection stream</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-code-view.png" alt="Embedded Vision Studio — Full Code Editor View: Syntax-Highlighted main.py & One-Click Deploy" width="100%" /><br />
+      <sub><b>Code View</b> — Full syntax-highlighted <code>main.py</code> (OV7670 ISP init, <code>tf.load</code>, Custom Drawing &amp; ST7735 LCD) with one-click flash deploy</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-train-labels.png" alt="Embedded Vision Studio — Train ML Step 1: Interactive FOMO Bounding-Box Annotator" width="100%" /><br />
+      <sub><b>Train ML · Data &amp; Labels</b> — Real OpenMV frame capture &amp; interactive FOMO bounding-box annotator (55 labeled frames)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-train-impulse.png" alt="Embedded Vision Studio — Train ML Step 2: Real TF.js Impulse Design & Validation Curves" width="100%" /><br />
+      <sub><b>Train ML · Impulse &amp; Train</b> — Real in-browser TF.js training curves, feasibility estimate &amp; FOMO validation (F1 <code>81.5%</code>)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="./docs/screenshot-train-optimize.png" alt="Embedded Vision Studio — Train ML Step 3: STM32H743 CMSIS-NN INT8 Optimization & TFL3 FlatBuffer Audit" width="100%" /><br />
+      <sub><b>Train ML · STM32H7 Optimize</b> — Verified <code>TFL3 v3</code> FlatBuffer, INT8 CMSIS-NN quantization (<code>9.8 KB</code> Flash, <code>2.5 ms</code> @ 480 MHz) &amp; layer audit</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="./docs/hardware-inference-stm32h743.png" alt="Live On-Device Inference on WeAct Studio Mini STM32H743VIT6 running OpenMV v4.4.1 with ST7735 0.96-inch TFT LCD" width="55%" /><br />
+      <sub><b>On-Device Hardware Proof</b> — Live FOMO inference running directly on the <b>WeAct Studio Mini STM32H743VIT6</b> (OpenMV v4.4.1 + MicroSD) with red corner-bracket overlay rendered on the onboard 0.96″ ST7735 LCD</sub>
+    </td>
+  </tr>
+</table>
 
 </div>
 
